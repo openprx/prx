@@ -6,11 +6,15 @@
 //! through [`ConfigTransactions`].
 
 use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 use crate::config::manage::mutation::decision_engine::{
@@ -22,18 +26,61 @@ use crate::decision_engine::observe::{SqliteTelemetryWriter, TELEMETRY_FILE};
 use crate::security::SideEffectGate;
 use crate::security::policy::ResourceRiskLevel;
 use crate::self_system::evolution::ledger_source::LedgerAnalyzerDataSource;
-use crate::self_system::evolution::record::{
-    ChangeType, DataBasis, EvolutionLayer, EvolutionLog, EvolutionResult, Outcome,
-};
+use crate::self_system::evolution::record::{ChangeType, DataBasis, EvolutionLayer, EvolutionLog, Outcome};
 use crate::self_system::evolution::storage::AsyncJsonlWriter;
 use crate::self_system::evolution::trace::generate_experiment_id;
 
 const DEFAULT_SAMPLE_WINDOW: usize = 256;
+const FROZEN_BASELINE_FILENAME: &str = "l1_frozen_baseline.json";
+
+#[cfg(unix)]
+const PRIVATE_DIR_MODE: u32 = 0o700;
+#[cfg(unix)]
+const PRIVATE_FILE_MODE: u32 = 0o600;
+
+/// Immutable frozen L1 threshold configuration and baseline score reference preserved
+/// alongside every calibration pass so threshold changes are always paired against
+/// an explicit frozen-config baseline.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrozenL1BaselineSnapshot {
+    pub snapshot_id: String,
+    pub captured_at: String,
+    pub latency_budget_ms: u64,
+    pub timeout_ms: u32,
+    pub token_ratio_limit: f32,
+    pub candidates: u32,
+    pub max_candidates: u8,
+    pub baseline_sample_count: usize,
+    pub baseline_completed_rate_mean: f64,
+    pub baseline_completed_rate_lcb: f64,
+    pub baseline_confidence_lcb: Option<f64>,
+    pub baseline_p90_duration_ms: u64,
+    pub config_fingerprint: String,
+}
+
+/// Explicit paired comparison of calibrated L1 thresholds against the frozen baseline snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct L1BaselineComparison {
+    pub baseline_snapshot_id: String,
+    pub latency_budget_delta_ms: i64,
+    pub timeout_delta_ms: i64,
+    pub token_ratio_limit_delta: f64,
+    pub candidates_delta: i64,
+    pub max_candidates_delta: i16,
+    pub completed_rate_lcb_delta: f64,
+    pub p90_duration_delta_ms: i64,
+}
 
 /// Summary of one L1 causal calibration pass (dry-run or applied).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct L1CalibrationOutcome {
     pub causal: CausalThresholdCalibrationReport,
+    /// Explicit frozen-config baseline snapshot paired against this calibration pass.
+    #[serde(default)]
+    pub frozen_baseline_snapshot: Option<FrozenL1BaselineSnapshot>,
+    /// Explicit delta comparing calibrated thresholds & observed scores against `frozen_baseline_snapshot`.
+    #[serde(default)]
+    pub baseline_comparison: Option<L1BaselineComparison>,
     #[cfg(feature = "llm-router")]
     pub router_weights: Option<crate::router::weights::RouterWeightsSnapshot>,
     pub router_weights_updated: bool,
@@ -41,6 +88,118 @@ pub struct L1CalibrationOutcome {
     pub gate_denied: bool,
     pub gate_reason: Option<String>,
     pub record_id: Option<String>,
+}
+
+/// Canonical workspace path storing the immutable frozen L1 baseline snapshot.
+#[must_use]
+pub fn frozen_l1_baseline_path(workspace_dir: &Path) -> PathBuf {
+    workspace_dir.join("self").join("evolve").join(FROZEN_BASELINE_FILENAME)
+}
+
+fn compute_l1_config_fingerprint(
+    latency_budget_ms: u64,
+    timeout_ms: u32,
+    token_ratio_limit: f32,
+    candidates: u32,
+    max_candidates: u8,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"prx-l1-frozen-baseline-v1\0");
+    hasher.update(latency_budget_ms.to_be_bytes());
+    hasher.update(timeout_ms.to_be_bytes());
+    hasher.update(token_ratio_limit.to_bits().to_be_bytes());
+    hasher.update(candidates.to_be_bytes());
+    hasher.update([max_candidates]);
+    hex::encode(hasher.finalize())
+}
+
+fn capture_frozen_l1_baseline_snapshot(
+    config: &Config,
+    causal: &CausalThresholdCalibrationReport,
+) -> FrozenL1BaselineSnapshot {
+    let de = &config.decision_engine;
+    let config_fingerprint = compute_l1_config_fingerprint(
+        de.latency_budget_ms,
+        de.timeout_ms,
+        de.token_ratio_limit,
+        de.candidates,
+        de.max_candidates,
+    );
+    let prefix: String = config_fingerprint.chars().take(12).collect();
+    FrozenL1BaselineSnapshot {
+        snapshot_id: format!("l1-base-{prefix}"),
+        captured_at: Utc::now().to_rfc3339(),
+        latency_budget_ms: de.latency_budget_ms,
+        timeout_ms: de.timeout_ms,
+        token_ratio_limit: de.token_ratio_limit,
+        candidates: de.candidates,
+        max_candidates: de.max_candidates,
+        baseline_sample_count: causal.sample_count,
+        baseline_completed_rate_mean: causal.completed_rate_mean,
+        baseline_completed_rate_lcb: causal.completed_rate_lcb,
+        baseline_confidence_lcb: causal.confidence_lcb,
+        baseline_p90_duration_ms: causal.p90_duration_ms,
+        config_fingerprint,
+    }
+}
+
+/// Load a previously persisted frozen L1 baseline snapshot if present and valid.
+#[must_use]
+pub fn load_frozen_l1_baseline_snapshot(workspace_dir: &Path) -> Option<FrozenL1BaselineSnapshot> {
+    let path = frozen_l1_baseline_path(workspace_dir);
+    let raw = fs::read_to_string(&path).ok()?;
+    serde_json::from_str::<FrozenL1BaselineSnapshot>(&raw).ok()
+}
+
+fn persist_frozen_l1_baseline_if_missing(workspace_dir: &Path, snapshot: &FrozenL1BaselineSnapshot) -> Result<()> {
+    let path = frozen_l1_baseline_path(workspace_dir);
+    if path.is_file() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).with_context(|| format!("failed creating {}", parent.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(parent, fs::Permissions::from_mode(PRIVATE_DIR_MODE))
+                .with_context(|| format!("failed setting 0700 on {}", parent.display()))?;
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(snapshot).context("failed serializing frozen L1 baseline snapshot")?;
+    let tmp_path = path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4().simple()));
+    let mut file = fs::File::create(&tmp_path)
+        .with_context(|| format!("failed creating temp frozen baseline {}", tmp_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(PRIVATE_FILE_MODE))
+            .with_context(|| format!("failed setting 0600 on {}", tmp_path.display()))?;
+    }
+    file.write_all(&bytes)?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    fs::rename(&tmp_path, &path).with_context(|| format!("failed atomically replacing {}", path.display()))
+}
+
+fn build_baseline_comparison(
+    frozen: &FrozenL1BaselineSnapshot,
+    report: &CausalThresholdCalibrationReport,
+) -> L1BaselineComparison {
+    let rec_latency = i64::try_from(report.recommended_latency_budget_ms).unwrap_or(i64::MAX);
+    let base_latency = i64::try_from(frozen.latency_budget_ms).unwrap_or(i64::MAX);
+    let rec_p90 = i64::try_from(report.p90_duration_ms).unwrap_or(i64::MAX);
+    let base_p90 = i64::try_from(frozen.baseline_p90_duration_ms).unwrap_or(i64::MAX);
+
+    L1BaselineComparison {
+        baseline_snapshot_id: frozen.snapshot_id.clone(),
+        latency_budget_delta_ms: rec_latency.saturating_sub(base_latency),
+        timeout_delta_ms: i64::from(report.recommended_timeout_ms) - i64::from(frozen.timeout_ms),
+        token_ratio_limit_delta: f64::from(report.recommended_token_ratio_limit) - f64::from(frozen.token_ratio_limit),
+        candidates_delta: i64::from(report.recommended_candidates) - i64::from(frozen.candidates),
+        max_candidates_delta: i16::from(report.recommended_max_candidates) - i16::from(frozen.max_candidates),
+        completed_rate_lcb_delta: report.completed_rate_lcb - frozen.baseline_completed_rate_lcb,
+        p90_duration_delta_ms: rec_p90.saturating_sub(base_p90),
+    }
 }
 
 fn extract_analysis_confidence_and_candidates(values_json: &str) -> (Option<f64>, Option<usize>) {
@@ -204,12 +363,17 @@ pub async fn run_l1_causal_calibration(
 ) -> Result<L1CalibrationOutcome> {
     let samples = collect_causal_telemetry_samples(config, writer, DEFAULT_SAMPLE_WINDOW).await?;
     let (causal, mutations) = CausalConfigService::calibrate_thresholds_lcb(config, &samples);
+    let frozen_baseline_snapshot = load_frozen_l1_baseline_snapshot(&config.workspace_dir)
+        .unwrap_or_else(|| capture_frozen_l1_baseline_snapshot(config, &causal));
+    let preview_comparison = build_baseline_comparison(&frozen_baseline_snapshot, &causal);
 
     if !apply_requested {
         #[cfg(feature = "llm-router")]
         let (router_weights, _) = inspect_or_reconcile_router_weights(config, &causal, false).await;
         return Ok(L1CalibrationOutcome {
             causal,
+            frozen_baseline_snapshot: Some(frozen_baseline_snapshot),
+            baseline_comparison: Some(preview_comparison),
             #[cfg(feature = "llm-router")]
             router_weights,
             router_weights_updated: false,
@@ -233,6 +397,8 @@ pub async fn run_l1_causal_calibration(
         let (router_weights, _) = inspect_or_reconcile_router_weights(config, &causal, false).await;
         return Ok(L1CalibrationOutcome {
             causal,
+            frozen_baseline_snapshot: Some(frozen_baseline_snapshot),
+            baseline_comparison: Some(preview_comparison),
             #[cfg(feature = "llm-router")]
             router_weights,
             router_weights_updated: false,
@@ -241,6 +407,12 @@ pub async fn run_l1_causal_calibration(
             gate_reason: Some(reason),
             record_id: None,
         });
+    }
+
+    // Persist the pre-mutation frozen baseline snapshot once (never overwritten by subsequent runs)
+    // so every L1 adjustment retains its immutable frozen-config reference.
+    if !mutations.is_empty() {
+        persist_frozen_l1_baseline_if_missing(&config.workspace_dir, &frozen_baseline_snapshot)?;
     }
 
     let transactions = shared_config.map_or_else(
@@ -260,23 +432,36 @@ pub async fn run_l1_causal_calibration(
     let router_weights_updated = false;
     let applied = tx_outcome.is_some() || router_weights_updated;
     let record_id = tx_outcome.and_then(|item| item.record_id);
+    if applied {
+        persist_frozen_l1_baseline_if_missing(&config.workspace_dir, &frozen_baseline_snapshot)?;
+    }
+    let baseline_comparison = build_baseline_comparison(&frozen_baseline_snapshot, &applied_report);
 
     if applied && let Some(writer) = writer {
         let mut metrics = HashMap::new();
         metrics.insert("completed_rate_mean".to_string(), applied_report.completed_rate_mean);
         metrics.insert("completed_rate_lcb".to_string(), applied_report.completed_rate_lcb);
         metrics.insert("p90_duration_ms".to_string(), applied_report.p90_duration_ms as f64);
+        metrics.insert(
+            "frozen_baseline_completed_rate_lcb".to_string(),
+            frozen_baseline_snapshot.baseline_completed_rate_lcb,
+        );
+        metrics.insert(
+            "frozen_baseline_latency_budget_ms".to_string(),
+            frozen_baseline_snapshot.latency_budget_ms as f64,
+        );
         if let Some(conf_lcb) = applied_report.confidence_lcb {
             metrics.insert("confidence_lcb".to_string(), conf_lcb);
         }
 
         let before_value = format!(
-            "latency_budget_ms={},timeout_ms={},token_ratio_limit={:.3},candidates={},max_candidates={}",
+            "latency_budget_ms={},timeout_ms={},token_ratio_limit={:.3},candidates={},max_candidates={},frozen_baseline_id={}",
             applied_report.current_latency_budget_ms,
             applied_report.current_timeout_ms,
             applied_report.current_token_ratio_limit,
             applied_report.current_candidates,
             applied_report.current_max_candidates,
+            frozen_baseline_snapshot.snapshot_id,
         );
         let after_value = format!(
             "latency_budget_ms={},timeout_ms={},token_ratio_limit={:.3},candidates={},max_candidates={}",
@@ -301,7 +486,8 @@ pub async fn run_l1_causal_calibration(
                 key_metrics: metrics,
                 patterns_found: applied_report.rationale.clone(),
             },
-            result: Some(EvolutionResult::Improved),
+            // Outcome remains unknown (`None`) until post-change empirical evaluation against the frozen baseline.
+            result: None,
         };
         let _ = writer.append_evolution(&log).await;
         let _ = writer.flush().await;
@@ -309,6 +495,8 @@ pub async fn run_l1_causal_calibration(
 
     Ok(L1CalibrationOutcome {
         causal: applied_report,
+        frozen_baseline_snapshot: Some(frozen_baseline_snapshot),
+        baseline_comparison: Some(baseline_comparison),
         #[cfg(feature = "llm-router")]
         router_weights,
         router_weights_updated,
@@ -389,6 +577,91 @@ mod tests {
         assert_eq!(
             reloaded.decision_engine.latency_budget_ms,
             applied.causal.recommended_latency_budget_ms
+        );
+        let frozen = applied
+            .frozen_baseline_snapshot
+            .as_ref()
+            .expect("frozen baseline snapshot must be preserved");
+        assert_eq!(frozen.latency_budget_ms, base.decision_engine.latency_budget_ms);
+        assert!(frozen_l1_baseline_path(&workspace).is_file());
+    }
+
+    #[tokio::test]
+    async fn l1_calibration_preserves_frozen_baseline_snapshot_across_adjustments() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let config_path = temp.path().join("config.toml");
+
+        let mut base = Config::default();
+        base.workspace_dir = workspace.clone();
+        base.config_path = config_path.clone();
+        base.autonomy.level = crate::security::AutonomyLevel::Full;
+        let original_latency_budget_ms = base.decision_engine.latency_budget_ms;
+        std::fs::write(&config_path, toml::to_string_pretty(&base).unwrap()).unwrap();
+
+        let mut writer = SqliteTelemetryWriter::open(&workspace.join(TELEMETRY_FILE)).unwrap();
+        for idx in 0..16 {
+            let decision_id = format!("freeze-dec-{idx:02}");
+            let outcome = TurnOutcome::new(
+                Some(decision_id),
+                vec!["file_read".into()],
+                if idx < 6 {
+                    TurnResultClass::Completed
+                } else {
+                    TurnResultClass::Failed
+                },
+                Some(200),
+                1_900,
+            )
+            .unwrap();
+            writer.append_fifo(TelemetryRecord::Outcome(outcome), 100).unwrap();
+        }
+
+        // Dry-run returns frozen baseline preview without persisting to disk.
+        let dry = run_l1_causal_calibration(&base, None, false, ConfigActor::Cli, None)
+            .await
+            .unwrap();
+        assert!(!dry.applied);
+        assert!(dry.frozen_baseline_snapshot.is_some());
+        assert!(dry.baseline_comparison.is_some());
+        assert!(!frozen_l1_baseline_path(&workspace).is_file());
+
+        // First apply persists the frozen pre-mutation baseline snapshot.
+        let first = run_l1_causal_calibration(&base, None, true, ConfigActor::Cli, None)
+            .await
+            .unwrap();
+        assert!(first.applied);
+        let first_frozen = first
+            .frozen_baseline_snapshot
+            .clone()
+            .expect("first apply must carry frozen baseline");
+        assert_eq!(first_frozen.latency_budget_ms, original_latency_budget_ms);
+        let first_cmp = first
+            .baseline_comparison
+            .as_ref()
+            .expect("first apply must carry baseline comparison");
+        assert_eq!(first_cmp.baseline_snapshot_id, first_frozen.snapshot_id);
+        assert!(first_cmp.latency_budget_delta_ms > 0);
+
+        // Reload mutated config and run a second calibration pass: frozen baseline MUST stay immutable.
+        let mut mutated: Config = toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+        mutated.workspace_dir = workspace.clone();
+        mutated.config_path = config_path.clone();
+        assert_ne!(mutated.decision_engine.latency_budget_ms, original_latency_budget_ms);
+
+        let second = run_l1_causal_calibration(&mutated, None, false, ConfigActor::Cli, None)
+            .await
+            .unwrap();
+        let second_frozen = second
+            .frozen_baseline_snapshot
+            .expect("second pass must still reference original frozen baseline");
+        assert_eq!(second_frozen.snapshot_id, first_frozen.snapshot_id);
+        assert_eq!(second_frozen.config_fingerprint, first_frozen.config_fingerprint);
+        assert_eq!(second_frozen.latency_budget_ms, original_latency_budget_ms);
+        assert_eq!(
+            second_frozen.baseline_completed_rate_lcb,
+            first_frozen.baseline_completed_rate_lcb
         );
     }
 }

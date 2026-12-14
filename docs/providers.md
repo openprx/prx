@@ -111,12 +111,32 @@ setting remains adapter-owned.
 - **Hybrid Tiering & Private Weight Evolution (`tv-train`)**: Configure `tensvode` either as your primary air-gapped provider or as a named local worker (`[agents.local_worker] provider = "tensvode"`) paired with a cloud planner. Verified OpenPRX trajectories and `auto-distill` lessons can be exported to `tv-train` for private local SFT/LoRA fine-tuning, keeping proprietary code and workflows strictly on-premise.
 
 ```sh
-# Start local Tensvode server on loopback
+# Start local Tensvode server on loopback (port 18080 matches OpenPRX's default)
 tv serve --model <path-to-gguf> --host 127.0.0.1 --port 18080
 
 # Configure OpenPRX to use Tensvode natively
 prx init --provider tensvode --model <served-model-id> --native-tools
 prx chat
+```
+
+### Explicit Endpoint Override (`:18080` vs `:8080`) & J1 Model Identity Lock
+
+OpenPRX defaults `tensvode` (`tv`) to `http://127.0.0.1:18080/v1`, whereas standalone `tv serve` defaults to port `8080` and falls back to the built-in `"tensvode-tier0"` (`backend: "tier0"`) demo backend if started without `--model`. To prevent silent misrouting or scoring against a demo/swapped model:
+
+- **Endpoint Resolution Priority**: OpenPRX resolves the Tensvode `/v1` base URL in strict order and normalizes trailing `/v1` automatically (so `http://127.0.0.1:8080`, `http://127.0.0.1:8080/`, and `http://127.0.0.1:8080/v1` all address `http://127.0.0.1:8080/v1`):
+  1. Explicit `api_url` / endpoint override in configuration (for example `api_url = "http://127.0.0.1:8080/v1"` or `"http://127.0.0.1:18080/v1"`).
+  2. `PRX_TENSVODE_BASE_URL` environment variable.
+  3. `TENSVODE_BASE_URL` environment variable.
+  4. Built-in default `http://127.0.0.1:18080/v1`.
+- **J1 Handshake Verification (`providers::tensvode::probe_tensvode_j1`)**:
+  - Queries `<base_root>/health` (optional metadata) and `<base_v1>/models` (required discovery), recording an auditable `TensvodeJ1Receipt` with observed `model_id`, `backend`, `base_sha256`, `adapter_sha256`, `tokenizer_sha256`, `template_sha256`, `quantization`, `context_length`, and `is_demo_model`.
+  - **Tier0 / Demo Rejection**: Any endpoint serving `tensvode-tier0`, a `demo*` / `mock*` model ID, `backend: "tier0"`, or `is_demo_model: true` is rejected (`demo_or_tier0_model_rejected`, `formal_scoring_allowed = false`) even when HTTP 200 succeeds.
+  - **Digest Lock**: Any expected SHA-256 (`expected_base_sha256`, `expected_adapter_sha256`, `expected_tokenizer_sha256`, `expected_template_sha256`) that is missing or mismatched fails verification (`<field>_mismatch`), stopping formal runs if weights are swapped under the same model name.
+  - **Liveness vs Formal Evaluation Separation**: `TensvodeProbeKind::Liveness` checks reachability and model discovery only and always sets `formal_scoring_allowed = false`. `TensvodeProbeKind::FormalEval` sets `formal_scoring_allowed = true` only after identity, digest, and any enabled deterministic semantic and `get_probe_token` tool-call probes pass.
+
+```sh
+# Target a `tv serve` instance listening on its default port 8080 without editing config
+PRX_TENSVODE_BASE_URL=http://127.0.0.1:8080 prx chat
 ```
 
 `xai` keeps the API-key path (`Authorization: Bearer` on `https://api.x.ai/v1`).

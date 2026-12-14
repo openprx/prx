@@ -1356,6 +1356,7 @@ async fn run_evolution_scheduler_worker(
                                     status = %report.status,
                                     recurring_failures = report.recurring_failures.len(),
                                     benchmark_ran = report.benchmark_report.is_some(),
+                                    active_strategy_version = report.active_strategy_version.as_deref().unwrap_or("disabled"),
                                     "evolution autopilot tick completed"
                                 );
                             }

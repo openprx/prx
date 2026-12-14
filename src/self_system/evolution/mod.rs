@@ -10,6 +10,7 @@ pub mod config;
 pub mod cycle_types;
 pub mod engine;
 pub mod gate;
+pub mod j2_export;
 pub mod judge;
 pub mod ledger_source;
 pub mod lessons;
@@ -49,10 +50,17 @@ pub use cycle_types::{
     EvolutionValidation, FitnessTrend, RiskLevel, ValidationStatus,
 };
 pub use engine::{CycleResult, EngineCycleInput, EvolutionEngine, FileChange, PendingChange, run_engine_cycle};
+pub use j2_export::{
+    J2ExportIssue, J2ExportOptions, J2ExportReport, J2TrajectoryCandidate, PRX_TRAJECTORY_SCHEMA_V1,
+    PrxTrajectoryManifest, PrxTrajectoryMessage, PrxTrajectorySample, PrxTrajectoryToolCall, export_j2_trajectories,
+    validate_j2_messages, verify_j2_export_bundle,
+};
 pub use ledger_source::LedgerAnalyzerDataSource;
 pub use lessons::{
-    EvolveLesson, LessonSource, RecordLessonInput, lessons_store_path, list_lessons, record_lesson,
-    record_lesson_outcome, render_lesson_context,
+    EvolveLesson, LessonRecoveryDetails, LessonSource, RecordLessonInput, canonicalize_evolution_domain,
+    expand_domain_aliases, extract_injected_lesson_ids, lessons_store_path, list_lessons,
+    map_evolution_domain_to_negative, record_attributed_lesson_outcome, record_lesson, record_lesson_outcome,
+    record_lesson_with_details, render_lesson_context,
 };
 pub use memory_safety::{MemorySafetyFilter, SafetyIssueKind, SourceMetadata};
 pub use negative_ledger::{

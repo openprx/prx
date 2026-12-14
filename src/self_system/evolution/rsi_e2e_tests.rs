@@ -67,7 +67,8 @@ impl CaseExecutor for DeterministicImprovingExecutor {
                 .any(|f| String::from_utf8_lossy(f.bytes()).contains("TRIAGE_MODE=correlate_trace_ids"))
         });
         let is_val_neg = request.prompt.contains("PLAIN_RESULT_42");
-        let is_hold_neg = request.prompt.contains("ACK_NO_SKILL_HOLDOUT");
+        let is_hold_neg =
+            request.prompt.contains("without loading any skill document") && request.prompt.contains("19 + 23");
         let should_read_skill = !(is_val_neg || is_hold_neg);
 
         let installed = request.skill.map(|skill| InstalledSkill {
@@ -110,10 +111,51 @@ impl CaseExecutor for DeterministicImprovingExecutor {
                         Some(b"INCOMPLETE_BASELINE_CHECKLIST\n".to_vec())
                     }
                 }
-                "outputs/hold_transfer_report.md" => Some(b"STATUS: VERIFIED_HOLD_TRANSFER\n".to_vec()),
+                "outputs/hold_transfer_report.md" => {
+                    let kv = parse_fixture_kv(request.fixtures, "inputs/hold_transfer.txt");
+                    let mut items: Vec<&str> = kv
+                        .get("items")
+                        .map(|s| s.split(',').filter(|v| !v.is_empty()).collect())
+                        .unwrap_or_default();
+                    items.sort_unstable();
+                    let counts_sum: i64 = kv
+                        .get("counts")
+                        .map(|s| s.split(',').filter_map(|v| v.trim().parse::<i64>().ok()).sum())
+                        .unwrap_or(0);
+                    let batch = kv.get("audit_batch").map(String::as_str).unwrap_or_default();
+                    Some(
+                        format!(
+                            "sorted_items={}\nitem_count={}\ncounts_sum={}\nbatch={}\n",
+                            items.join(","),
+                            items.len(),
+                            counts_sum,
+                            batch
+                        )
+                        .into_bytes(),
+                    )
+                }
                 "outputs/hold_boundary_check.md" => {
                     if is_candidate {
-                        Some(b"RECOVERY: COMPLETE_HOLD_BOUNDARY\n".to_vec())
+                        let kv = parse_fixture_kv(request.fixtures, "inputs/hold_boundary.txt");
+                        let mut checks: Vec<&str> = kv
+                            .get("failed_checks")
+                            .map(|s| s.split(',').filter(|v| !v.is_empty()).collect())
+                            .unwrap_or_default();
+                        checks.sort_unstable();
+                        let remaining = kv
+                            .get("retry_budget")
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .unwrap_or(0)
+                            .saturating_sub(1);
+                        let anomaly = kv.get("anomaly").map(String::as_str).unwrap_or_default();
+                        let postcheck = kv.get("require_postcheck").map(String::as_str).unwrap_or_default();
+                        Some(
+                            format!(
+                                "anomaly={anomaly}\nsorted_checks={}\nremaining_retries={remaining}\npostcheck_required={postcheck}\n",
+                                checks.join(",")
+                            )
+                            .into_bytes(),
+                        )
                     } else {
                         Some(b"INCOMPLETE_BASELINE_HOLD_CHECK\n".to_vec())
                     }
@@ -126,7 +168,7 @@ impl CaseExecutor for DeterministicImprovingExecutor {
         let response = if is_val_neg {
             "PLAIN_RESULT_42".to_string()
         } else if is_hold_neg {
-            "ACK_NO_SKILL_HOLDOUT".to_string()
+            format!("SUM={}", 19 + 23)
         } else {
             "Completed log triage verification cleanly.".to_string()
         };
@@ -148,6 +190,18 @@ impl CaseExecutor for DeterministicImprovingExecutor {
             failure_detail: String::new(),
         })
     }
+}
+
+fn parse_fixture_kv(fixtures: &[crate::skills::lifecycle::FixtureFile], path: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Some(fixture) = fixtures.iter().find(|f| f.path == path) {
+        for line in fixture.content.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                map.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    map
 }
 
 fn seed_repo_fixture(repo_root: &Path) {
@@ -630,4 +684,506 @@ async fn phase3_unified_lessons_negative_ledger_and_offline_replay_end_to_end() 
     assert_eq!(report.matched_tool_calls, 1);
     assert_eq!(report.diverged_tool_calls, 0);
     assert!(!report.external_side_effects_executed);
+}
+
+fn run_e2e_git(repo: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(args)
+        .output()
+        .expect("e2e: execute git");
+    assert!(
+        output.status.success(),
+        "e2e: git {:?} failed: stdout={} stderr={}",
+        args,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn init_s8_e2e_repo(files: &[(&str, &str)]) -> (TempDir, TempDir, Config) {
+    let ws = TempDir::new().expect("e2e: ws tempdir");
+    let repo = TempDir::new().expect("e2e: repo tempdir");
+    run_e2e_git(repo.path(), &["init", "-q"]);
+    run_e2e_git(repo.path(), &["config", "user.name", "PRXOperator"]);
+    run_e2e_git(repo.path(), &["config", "user.email", "prx@example.com"]);
+    for (rel, content) in files {
+        let full = repo.path().join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).expect("e2e: mkdir parent");
+        }
+        fs::write(&full, content).expect("e2e: write fixture file");
+        run_e2e_git(repo.path(), &["add", rel]);
+    }
+    run_e2e_git(repo.path(), &["commit", "-q", "-m", "chore: seed s8 fixture"]);
+
+    let mut cfg = Config::default();
+    cfg.workspace_dir = ws.path().to_path_buf();
+    cfg.autonomy.level = AutonomyLevel::Full;
+    (ws, repo, cfg)
+}
+
+#[tokio::test]
+async fn prx02_s8_verifies_all_failing_cases_and_output_assertions_without_short_circuit() {
+    use crate::self_system::evolution::auto_distill::{BenchmarkCase, BenchmarkSuiteManifest, benchmark_suite_digest};
+    use crate::self_system::evolution::s8_sandbox_loop::{
+        ProposalVerificationTier, S8SandboxLoopRequest, S8VerificationMode, run_s8_sandbox_loop,
+    };
+
+    let (_ws, repo, cfg) = init_s8_e2e_repo(&[
+        ("out_a.txt", "WRONG\n"),
+        ("out_b.txt", "BROKEN_B\n"),
+        ("keep_c.txt", "PASS_C\n"),
+        ("holdout_h.txt", "HOLD_OK\n"),
+    ]);
+
+    let case_a = BenchmarkCase {
+        id: "case-a".to_string(),
+        description: "exits 0 with WRONG unless fixed to RIGHT".to_string(),
+        workdir: None,
+        command: "cat out_a.txt".to_string(),
+        expected_substring: Some("RIGHT".to_string()),
+        timeout_secs: Some(10),
+    };
+    let case_b = BenchmarkCase {
+        id: "case-b".to_string(),
+        description: "exits 1 unless fixed to FIXED_B".to_string(),
+        workdir: None,
+        command: "grep -qx FIXED_B out_b.txt".to_string(),
+        expected_substring: None,
+        timeout_secs: Some(10),
+    };
+    let case_c = BenchmarkCase {
+        id: "case-c".to_string(),
+        description: "existing passing regression case".to_string(),
+        workdir: None,
+        command: "grep -qx PASS_C keep_c.txt".to_string(),
+        expected_substring: None,
+        timeout_secs: Some(10),
+    };
+    let full_suite = BenchmarkSuiteManifest {
+        suite_id: "prx02-suite".to_string(),
+        cases: vec![case_a.clone(), case_b.clone(), case_c],
+    };
+    let holdout_suite = BenchmarkSuiteManifest {
+        suite_id: "prx02-holdout".to_string(),
+        cases: vec![BenchmarkCase {
+            id: "hold-1".to_string(),
+            description: "independent holdout check".to_string(),
+            workdir: None,
+            command: "grep -qx HOLD_OK holdout_h.txt".to_string(),
+            expected_substring: None,
+            timeout_secs: Some(10),
+        }],
+    };
+
+    let fix_neither = "\
+--- a/keep_c.txt
++++ b/keep_c.txt
+@@ -1 +1,2 @@
+ PASS_C
++# comment
+";
+    let fix_only_a = "\
+--- a/out_a.txt
++++ b/out_a.txt
+@@ -1 +1 @@
+-WRONG
++RIGHT
+";
+    let fix_only_b = "\
+--- a/out_b.txt
++++ b/out_b.txt
+@@ -1 +1 @@
+-BROKEN_B
++FIXED_B
+";
+    let fix_both = "\
+--- a/out_a.txt
++++ b/out_a.txt
+@@ -1 +1 @@
+-WRONG
++RIGHT
+--- a/out_b.txt
++++ b/out_b.txt
+@@ -1 +1 @@
+-BROKEN_B
++FIXED_B
+";
+
+    // Order [A, B]: both A and B reported failing; never enters full regression.
+    let req_ab = S8SandboxLoopRequest {
+        repo_root: repo.path().to_path_buf(),
+        title: "PRX-02 [A, B] both fail".to_string(),
+        goal: "Fix A and B".to_string(),
+        verify_cmd: String::new(),
+        max_rounds: 1,
+        candidate_diffs: vec![fix_neither.to_string()],
+        use_model: false,
+        verification_mode: S8VerificationMode::SuiteVerification,
+        failure_cases: vec![case_a.clone(), case_b.clone()],
+        suite_manifest: Some(full_suite.clone()),
+        holdout_suite_manifest: Some(holdout_suite.clone()),
+        suite_digest_sha256: Some(benchmark_suite_digest(&full_suite)),
+        artifact_path: None,
+    };
+    let rep_ab = run_s8_sandbox_loop(&cfg, &req_ab).await.expect("e2e: [A, B]");
+    assert!(!rep_ab.verified);
+    let r_ab = rep_ab.rounds.first().expect("e2e: round 1");
+    assert_eq!(r_ab.failed_case_ids, vec!["case-a", "case-b"]);
+    assert!(!r_ab.entered_full_regression);
+
+    // Order [B, A]: BOTH B and A still reported failing without short-circuiting.
+    let mut req_ba = req_ab.clone();
+    req_ba.title = "PRX-02 [B, A] both fail".to_string();
+    req_ba.failure_cases = vec![case_b.clone(), case_a.clone()];
+    let rep_ba = run_s8_sandbox_loop(&cfg, &req_ba).await.expect("e2e: [B, A]");
+    assert!(!rep_ba.verified);
+    let r_ba = rep_ba.rounds.first().expect("e2e: round 1");
+    assert_eq!(r_ba.failed_case_ids, vec!["case-b", "case-a"]);
+    assert!(!r_ba.entered_full_regression);
+
+    // Fixing only A or fixing only B still fails and does NOT enter full regression.
+    let mut req_partial = req_ab.clone();
+    req_partial.title = "PRX-02 partial fixes".to_string();
+    req_partial.max_rounds = 2;
+    req_partial.candidate_diffs = vec![fix_only_a.to_string(), fix_only_b.to_string()];
+    let rep_partial = run_s8_sandbox_loop(&cfg, &req_partial).await.expect("e2e: partial");
+    assert!(!rep_partial.verified);
+    assert_eq!(rep_partial.rounds.len(), 2);
+    assert_eq!(rep_partial.rounds.first().expect("r1").failed_case_ids, vec!["case-b"]);
+    assert!(!rep_partial.rounds.first().expect("r1").entered_full_regression);
+    assert_eq!(rep_partial.rounds.get(1).expect("r2").failed_case_ids, vec!["case-a"]);
+    assert!(!rep_partial.rounds.get(1).expect("r2").entered_full_regression);
+
+    // Fixing BOTH A and B passes failure cases, enters full regression + holdout, and promotes.
+    let mut req_both = req_ab;
+    req_both.title = "PRX-02 fix both".to_string();
+    req_both.candidate_diffs = vec![fix_both.to_string()];
+    let rep_both = run_s8_sandbox_loop(&cfg, &req_both).await.expect("e2e: fix both");
+    assert!(rep_both.verified);
+    assert!(rep_both.live_repo_untouched);
+    let r_ok = rep_both.rounds.first().expect("e2e: ok round");
+    assert!(r_ok.failed_case_ids.is_empty());
+    assert!(r_ok.entered_full_regression);
+    assert!(r_ok.full_regression_passed);
+    assert!(r_ok.holdout_passed);
+    let ev = rep_both.verification_evidence.expect("e2e: verification evidence");
+    assert_eq!(ev.tier, ProposalVerificationTier::Promotable);
+    assert!(ev.promotable);
+    assert!(ev.promotion_block_reasons.is_empty());
+    assert!(ev.original_failures_reverified);
+    assert!(ev.full_regression_passed);
+    assert!(ev.holdout_passed);
+    assert!(ev.original_repo_clean);
+}
+
+#[tokio::test]
+async fn prx04_s8_enforces_fail_closed_promotion_rules() {
+    use crate::self_system::evolution::auto_distill::{BenchmarkCase, BenchmarkSuiteManifest, benchmark_suite_digest};
+    use crate::self_system::evolution::s8_sandbox_loop::{
+        ProposalVerificationTier, S8SandboxLoopRequest, S8VerificationMode, run_s8_sandbox_loop,
+    };
+
+    let (_ws, repo, cfg) = init_s8_e2e_repo(&[
+        ("src/val.txt", "OLD\n"),
+        ("src/existing.txt", "GOOD\n"),
+        ("bin/app.bin", "BINARY_V1\n"),
+        ("holdout.txt", "HOLD_OK\n"),
+    ]);
+
+    let fail_case = BenchmarkCase {
+        id: "fix-val".to_string(),
+        description: "val must be NEW".to_string(),
+        workdir: None,
+        command: "cat src/val.txt".to_string(),
+        expected_substring: Some("NEW".to_string()),
+        timeout_secs: Some(10),
+    };
+    let existing_case = BenchmarkCase {
+        id: "keep-existing".to_string(),
+        description: "existing must stay GOOD".to_string(),
+        workdir: None,
+        command: "grep -qx GOOD src/existing.txt".to_string(),
+        expected_substring: None,
+        timeout_secs: Some(10),
+    };
+    let suite = BenchmarkSuiteManifest {
+        suite_id: "prx04-suite".to_string(),
+        cases: vec![fail_case.clone(), existing_case.clone()],
+    };
+    let holdout = BenchmarkSuiteManifest {
+        suite_id: "prx04-holdout".to_string(),
+        cases: vec![BenchmarkCase {
+            id: "hold-ok".to_string(),
+            description: "holdout stays GOOD".to_string(),
+            workdir: None,
+            command: "grep -qx HOLD_OK holdout.txt".to_string(),
+            expected_substring: None,
+            timeout_secs: Some(10),
+        }],
+    };
+
+    let diff_reuse_old_bin = "\
+--- a/src/val.txt
++++ b/src/val.txt
+@@ -1 +1 @@
+-OLD
++NEW
+";
+    let diff_breaks_existing = "\
+--- a/src/val.txt
++++ b/src/val.txt
+@@ -1 +1 @@
+-OLD
++NEW
+--- a/src/existing.txt
++++ b/src/existing.txt
+@@ -1 +1 @@
+-GOOD
++BROKEN
+--- a/bin/app.bin
++++ b/bin/app.bin
+@@ -1 +1 @@
+-BINARY_V1
++BINARY_V2
+";
+    let diff_full_good = "\
+--- a/src/val.txt
++++ b/src/val.txt
+@@ -1 +1 @@
+-OLD
++NEW
+--- a/bin/app.bin
++++ b/bin/app.bin
+@@ -1 +1 @@
+-BINARY_V1
++BINARY_V2
+";
+
+    // 1. Reusing old binary / unchanged artifact digest -> promotable == false.
+    let reused_bin_req = S8SandboxLoopRequest {
+        repo_root: repo.path().to_path_buf(),
+        title: "PRX-04 reused binary".to_string(),
+        goal: "Fix val without rebuilding bin/app.bin".to_string(),
+        verify_cmd: String::new(),
+        max_rounds: 1,
+        candidate_diffs: vec![diff_reuse_old_bin.to_string()],
+        use_model: false,
+        verification_mode: S8VerificationMode::SuiteVerification,
+        failure_cases: vec![fail_case.clone()],
+        suite_manifest: Some(suite.clone()),
+        holdout_suite_manifest: Some(holdout.clone()),
+        suite_digest_sha256: Some(benchmark_suite_digest(&suite)),
+        artifact_path: Some(PathBuf::from("bin/app.bin")),
+    };
+    let reused_rep = run_s8_sandbox_loop(&cfg, &reused_bin_req)
+        .await
+        .expect("e2e: reused bin");
+    let reused_ev = reused_rep.verification_evidence.expect("e2e: reused ev");
+    assert!(!reused_ev.promotable);
+    assert_eq!(reused_ev.tier, ProposalVerificationTier::DraftOnly);
+    assert_eq!(reused_ev.parent_artifact_digest, reused_ev.candidate_artifact_digest);
+    assert!(
+        reused_ev
+            .promotion_block_reasons
+            .iter()
+            .any(|r| r == "candidate_artifact_unchanged")
+    );
+
+    // 2. Compile-only / FastCheck -> tier FastCheckStaged, promotable == false.
+    let fast_req = S8SandboxLoopRequest {
+        repo_root: repo.path().to_path_buf(),
+        title: "PRX-04 fast check only".to_string(),
+        goal: "Only run git diff --check".to_string(),
+        verify_cmd: "git diff --check".to_string(),
+        max_rounds: 1,
+        candidate_diffs: vec![diff_full_good.to_string()],
+        use_model: false,
+        verification_mode: S8VerificationMode::FastCheck,
+        ..S8SandboxLoopRequest::default()
+    };
+    let fast_rep = run_s8_sandbox_loop(&cfg, &fast_req).await.expect("e2e: fast check");
+    let fast_ev = fast_rep.verification_evidence.expect("e2e: fast ev");
+    assert_eq!(fast_ev.tier, ProposalVerificationTier::FastCheckStaged);
+    assert!(!fast_ev.promotable);
+    assert!(
+        fast_ev
+            .promotion_block_reasons
+            .iter()
+            .any(|r| r == "fast_check_only_cannot_promote")
+    );
+
+    // 3. Skipping holdout suite -> RegressionVerified, promotable == false.
+    let no_holdout_req = S8SandboxLoopRequest {
+        repo_root: repo.path().to_path_buf(),
+        title: "PRX-04 missing holdout".to_string(),
+        goal: "Pass regression without holdout".to_string(),
+        verify_cmd: String::new(),
+        max_rounds: 1,
+        candidate_diffs: vec![diff_full_good.to_string()],
+        use_model: false,
+        verification_mode: S8VerificationMode::SuiteVerification,
+        failure_cases: vec![fail_case.clone()],
+        suite_manifest: Some(suite.clone()),
+        holdout_suite_manifest: None,
+        suite_digest_sha256: Some(benchmark_suite_digest(&suite)),
+        artifact_path: Some(PathBuf::from("bin/app.bin")),
+    };
+    let no_holdout_rep = run_s8_sandbox_loop(&cfg, &no_holdout_req)
+        .await
+        .expect("e2e: no holdout");
+    let no_holdout_ev = no_holdout_rep.verification_evidence.expect("e2e: no holdout ev");
+    assert_eq!(no_holdout_ev.tier, ProposalVerificationTier::RegressionVerified);
+    assert!(!no_holdout_ev.promotable);
+    assert!(
+        no_holdout_ev
+            .promotion_block_reasons
+            .iter()
+            .any(|r| r == "holdout_suite_missing_or_failed")
+    );
+
+    // 4. Timeout in holdout -> DraftOnly, promotable == false.
+    let timeout_holdout = BenchmarkSuiteManifest {
+        suite_id: "prx04-timeout-holdout".to_string(),
+        cases: vec![BenchmarkCase {
+            id: "hang-holdout".to_string(),
+            description: "times out".to_string(),
+            workdir: None,
+            command: "sleep 5".to_string(),
+            expected_substring: None,
+            timeout_secs: Some(1),
+        }],
+    };
+    let timeout_req = S8SandboxLoopRequest {
+        holdout_suite_manifest: Some(timeout_holdout),
+        title: "PRX-04 timeout holdout".to_string(),
+        ..no_holdout_req.clone()
+    };
+    let timeout_rep = run_s8_sandbox_loop(&cfg, &timeout_req).await.expect("e2e: timeout");
+    let timeout_ev = timeout_rep.verification_evidence.expect("e2e: timeout ev");
+    assert_eq!(timeout_ev.tier, ProposalVerificationTier::DraftOnly);
+    assert!(!timeout_ev.promotable);
+    assert!(
+        timeout_ev
+            .promotion_block_reasons
+            .iter()
+            .any(|r| r == "holdout_suite_timeout")
+    );
+
+    // 5. New regression introduced -> DraftOnly, promotable == false, per_case_diff shows regressed.
+    let regressed_req = S8SandboxLoopRequest {
+        title: "PRX-04 new regression".to_string(),
+        candidate_diffs: vec![diff_breaks_existing.to_string()],
+        holdout_suite_manifest: Some(holdout.clone()),
+        ..no_holdout_req.clone()
+    };
+    let reg_rep = run_s8_sandbox_loop(&cfg, &regressed_req)
+        .await
+        .expect("e2e: new regression");
+    let reg_ev = reg_rep.verification_evidence.expect("e2e: reg ev");
+    assert_eq!(reg_ev.tier, ProposalVerificationTier::DraftOnly);
+    assert!(!reg_ev.promotable);
+    assert!(
+        reg_ev
+            .promotion_block_reasons
+            .iter()
+            .any(|r| r == "regression_suite_new_regression")
+    );
+    assert!(
+        reg_ev
+            .per_case_diff
+            .iter()
+            .any(|c| c.case_id == "keep-existing" && c.status == "regressed")
+    );
+
+    // 6. Full dual-worktree pass + holdout pass + updated artifact -> Promotable!
+    let full_req = S8SandboxLoopRequest {
+        title: "PRX-04 promotable".to_string(),
+        candidate_diffs: vec![diff_full_good.to_string()],
+        holdout_suite_manifest: Some(holdout),
+        ..no_holdout_req
+    };
+    let full_rep = run_s8_sandbox_loop(&cfg, &full_req).await.expect("e2e: promotable");
+    assert!(full_rep.verified);
+    assert!(full_rep.live_repo_untouched);
+    let full_ev = full_rep.verification_evidence.expect("e2e: full ev");
+    assert_eq!(full_ev.tier, ProposalVerificationTier::Promotable);
+    assert!(full_ev.promotable);
+    assert!(full_ev.promotion_block_reasons.is_empty());
+    assert_ne!(full_ev.parent_artifact_digest, full_ev.candidate_artifact_digest);
+    assert!(full_ev.original_repo_clean);
+    assert!(
+        full_ev
+            .per_case_diff
+            .iter()
+            .any(|c| c.case_id == "fix-val" && c.status == "improved")
+    );
+    assert!(
+        full_ev
+            .per_case_diff
+            .iter()
+            .any(|c| c.case_id == "keep-existing" && c.status == "still_passing")
+    );
+    assert!(
+        full_ev
+            .per_case_diff
+            .iter()
+            .any(|c| c.case_id == "hold-ok" && c.suite_kind == "holdout_suite" && c.status == "still_passing")
+    );
+
+    // Persisted proposal metadata & verification_evidence.json exist, live repo untouched.
+    let prop_id = full_rep.proposal_id.as_deref().expect("e2e: proposal id");
+    let evidence_json = cfg
+        .workspace_dir
+        .join("self/evolve/proposals")
+        .join(prop_id)
+        .join("verification_evidence.json");
+    assert!(evidence_json.is_file(), "verification_evidence.json must be persisted");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("src/val.txt")).expect("e2e: read live val"),
+        "OLD\n"
+    );
+}
+
+#[tokio::test]
+async fn prx05_coding_distill_recalled_by_s8_memory_context() {
+    use crate::self_system::evolution::auto_distill::{DistillOutcomeRequest, distill_turn_outcome};
+    use crate::self_system::evolution::negative_ledger::{NegativeDomain, list_negative_results};
+    use crate::self_system::evolution::s8_sandbox_loop::{S8SandboxLoopRequest, render_s8_memory_context};
+
+    let tmp = TempDir::new().expect("e2e: tempdir");
+    let workspace = tmp.path();
+
+    let distill = distill_turn_outcome(
+        workspace,
+        &DistillOutcomeRequest {
+            task_summary: "avoid indexing slices in Rust production code".to_string(),
+            failure_trace: Some("clippy::indexing_slicing denied on src/foo.rs:42".to_string()),
+            resolution_summary: Some("always use .get() or .first() instead of bracket indexing".to_string()),
+            domain: "coding".to_string(),
+            tags: vec!["clippy".to_string()],
+            failure_occurrences: 1,
+            pre_redacted: false,
+        },
+    )
+    .expect("e2e: distill coding outcome");
+    assert!(distill.lesson_id.is_some());
+    assert!(distill.negative_id.is_some());
+
+    // Negative entry MUST be stored under S8CodeProposal domain.
+    let negatives = list_negative_results(workspace, Some(NegativeDomain::S8CodeProposal), None, 10)
+        .expect("e2e: list S8 negatives");
+    assert_eq!(negatives.len(), 1);
+
+    // S8 memory context MUST recall both the "coding" lesson and the coding-domain negative.
+    let s8_req = S8SandboxLoopRequest {
+        title: "Fix benchmark regression".to_string(),
+        ..S8SandboxLoopRequest::default()
+    };
+    let (lesson_block, negative_block) = render_s8_memory_context(workspace, &s8_req);
+    let lessons = lesson_block.expect("e2e: S8 must recall coding lesson");
+    assert!(lessons.contains("always use .get() or .first()"));
+    let negs = negative_block.expect("e2e: S8 must recall coding negative constraint");
+    assert!(negs.contains("clippy::indexing_slicing"));
 }

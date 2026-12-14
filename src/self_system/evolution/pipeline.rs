@@ -72,6 +72,222 @@ pub enum CommitDecision {
     ApplyFailed,
 }
 
+/// Provenance of empirical candidate gain measurements.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasurementSource {
+    /// No paired candidate measurement has been collected yet.
+    #[default]
+    Unknown,
+    /// Structural self-replay that mirrored baseline outputs; never empirical candidate gain.
+    MirroredBaseline,
+    /// Deterministic offline candidate evaluation paired against baseline cases.
+    OfflineCandidate,
+    /// Live candidate model rerun paired against baseline cases.
+    LiveModelRerun,
+}
+
+impl MeasurementSource {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::MirroredBaseline => "mirrored_baseline",
+            Self::OfflineCandidate => "offline_candidate",
+            Self::LiveModelRerun => "live_model_rerun",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_empirical(self) -> bool {
+        matches!(self, Self::OfflineCandidate | Self::LiveModelRerun)
+    }
+}
+
+/// Traceable per-case paired baseline vs. candidate outcome record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PairedCaseGainRecord {
+    pub case_id: String,
+    pub baseline_passed: bool,
+    pub candidate_passed: bool,
+}
+
+/// Heuristic candidate ranking score used ONLY for selecting/ordering candidates to test.
+/// Explicitly separated from empirical observed gain.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidateRankingEstimate {
+    pub ranking_estimate: f64,
+    pub signal_component: f64,
+    pub evidence_boost: f64,
+    pub basis: String,
+}
+
+/// Empirical observed gain report strictly derived from paired baseline vs. candidate measurements.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ObservedGainReport {
+    /// Measured pass-rate delta (`None` = `"unknown"` whenever no paired candidate measurement exists).
+    #[serde(default)]
+    pub observed_improvement: Option<f64>,
+    #[serde(default)]
+    pub measurement_source: MeasurementSource,
+    #[serde(default)]
+    pub paired_case_records: Vec<PairedCaseGainRecord>,
+    /// Paired cases where candidate passed and baseline failed. Strictly 0 unless empirical.
+    #[serde(default)]
+    pub empirical_improved_count: usize,
+    /// Paired cases where candidate passed. Strictly 0 unless empirical.
+    #[serde(default)]
+    pub empirical_success_count: usize,
+    /// Paired cases where baseline passed and candidate failed. Strictly 0 unless empirical.
+    #[serde(default)]
+    pub empirical_regressed_count: usize,
+}
+
+impl ObservedGainReport {
+    /// Construct an explicit `"unknown"` report with zero empirical counts.
+    #[must_use]
+    pub fn unknown() -> Self {
+        Self::default()
+    }
+
+    /// Human-readable status (`"unknown"` when unmeasured, `"measured"` when empirical).
+    #[must_use]
+    pub const fn status_label(&self) -> &'static str {
+        if self.observed_improvement.is_some() {
+            "measured"
+        } else {
+            "unknown"
+        }
+    }
+
+    /// Derive an empirical gain report strictly from per-case paired records.
+    /// Non-empirical sources (`Unknown`, `MirroredBaseline`) always yield `observed_improvement = None`
+    /// and zero empirical counts.
+    #[must_use]
+    pub fn from_paired_records(source: MeasurementSource, records: Vec<PairedCaseGainRecord>) -> Self {
+        if !source.is_empirical() || records.is_empty() {
+            return Self {
+                observed_improvement: None,
+                measurement_source: source,
+                paired_case_records: records,
+                empirical_improved_count: 0,
+                empirical_success_count: 0,
+                empirical_regressed_count: 0,
+            };
+        }
+
+        let baseline_passed = records.iter().filter(|r| r.baseline_passed).count();
+        let candidate_passed = records.iter().filter(|r| r.candidate_passed).count();
+        let improved = records
+            .iter()
+            .filter(|r| !r.baseline_passed && r.candidate_passed)
+            .count();
+        let regressed = records
+            .iter()
+            .filter(|r| r.baseline_passed && !r.candidate_passed)
+            .count();
+        let delta = (candidate_passed as f64 - baseline_passed as f64) / records.len() as f64;
+
+        Self {
+            observed_improvement: Some(delta),
+            measurement_source: source,
+            paired_case_records: records,
+            empirical_improved_count: improved,
+            empirical_success_count: candidate_passed,
+            empirical_regressed_count: regressed,
+        }
+    }
+
+    /// Derive an empirical gain report from an offline transcript [`super::replay::ReplayReport`].
+    #[must_use]
+    pub fn from_replay_report(report: &super::replay::ReplayReport) -> Self {
+        let source = match report.source_kind {
+            super::replay::ReplaySourceKind::MirroredBaseline => MeasurementSource::MirroredBaseline,
+            super::replay::ReplaySourceKind::OfflineCandidate => MeasurementSource::OfflineCandidate,
+            super::replay::ReplaySourceKind::LiveModelRerun => MeasurementSource::LiveModelRerun,
+        };
+        let records: Vec<PairedCaseGainRecord> = report
+            .turns
+            .iter()
+            .map(|turn| PairedCaseGainRecord {
+                case_id: format!("{}#turn-{}", report.transcript_id, turn.turn_index),
+                baseline_passed: turn.baseline_passed,
+                candidate_passed: turn.candidate_passed,
+            })
+            .collect();
+        if !report.empirical_gain_known {
+            return Self {
+                observed_improvement: None,
+                measurement_source: source,
+                paired_case_records: records,
+                empirical_improved_count: 0,
+                empirical_success_count: 0,
+                empirical_regressed_count: 0,
+            };
+        }
+        Self::from_paired_records(source, records)
+    }
+}
+
+/// Extended gate metrics separating heuristic selection ranking from empirical observed gain.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CandidateGateMetrics {
+    /// Heuristic selection score only — explicitly NOT empirical gain.
+    #[serde(default)]
+    pub ranking_estimate: f64,
+    /// Empirical measured gain (`None` = `"unknown"` whenever no paired candidate measurement exists).
+    #[serde(default)]
+    pub observed_improvement: Option<f64>,
+    #[serde(default)]
+    pub measurement_source: MeasurementSource,
+    #[serde(default)]
+    pub paired_case_records: Vec<PairedCaseGainRecord>,
+    /// Holdout regression ratio across observed daily digests, usually <= 0.0 when regressed.
+    #[serde(default)]
+    pub holdout_regression: f64,
+    /// Token degradation ratio across observed daily digests.
+    #[serde(default)]
+    pub token_degradation: f64,
+    /// Heuristic candidate ranking breakdown used only for candidate selection/ordering.
+    pub ranking: CandidateRankingEstimate,
+    /// Empirical observed gain report traced to paired records.
+    #[serde(default)]
+    pub observed_gain: ObservedGainReport,
+}
+
+impl CandidateGateMetrics {
+    /// Project into [`GateMetrics`] for pre-test candidate selection filtering.
+    /// Uses empirical `observed_improvement` when measured, otherwise falls back to
+    /// the selection-only `ranking_estimate` (without mutating `observed_improvement`).
+    #[must_use]
+    pub const fn to_selection_gate_metrics(&self) -> GateMetrics {
+        let selection_score = match self.observed_improvement {
+            Some(observed) => observed,
+            None => self.ranking_estimate,
+        };
+        GateMetrics {
+            average_improvement: selection_score,
+            holdout_regression: self.holdout_regression,
+            token_degradation: self.token_degradation,
+        }
+    }
+
+    /// Attach a paired empirical [`ObservedGainReport`], keeping `ranking_estimate` strictly unchanged.
+    #[must_use]
+    pub fn with_observed_gain(mut self, observed: ObservedGainReport) -> Self {
+        self.observed_improvement = observed.observed_improvement;
+        self.measurement_source = observed.measurement_source;
+        self.paired_case_records = observed.paired_case_records.clone();
+        self.observed_gain = observed;
+        self
+    }
+
+    #[must_use]
+    pub const fn empirical_status_label(&self) -> &'static str {
+        self.observed_gain.status_label()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum EvolutionTrigger {
@@ -266,15 +482,20 @@ impl EvolutionPipeline {
         let mut gate_rejections = Vec::new();
         let mut passed_candidates = Vec::new();
         for candidate in &trend.candidates {
-            let metrics = metrics_for_candidate(candidate, &trend);
-            match self.gate.evaluate(candidate, &metrics) {
-                GateResult::Passed => passed_candidates.push(candidate.clone()),
+            let candidate_metrics = metrics_for_candidate(candidate, &trend);
+            let selection_gate_metrics = candidate_metrics.to_selection_gate_metrics();
+            match self.gate.evaluate(candidate, &selection_gate_metrics) {
+                GateResult::Passed => passed_candidates.push((candidate.clone(), candidate_metrics)),
                 GateResult::Rejected(rejection) => gate_rejections.push(rejection),
             }
         }
 
-        passed_candidates.sort_by_key(candidate_priority_rank);
-        let selected_candidate = passed_candidates.into_iter().next();
+        passed_candidates.sort_by(|(a_cand, a_metrics), (b_cand, b_metrics)| {
+            candidate_priority_rank(a_cand)
+                .cmp(&candidate_priority_rank(b_cand))
+                .then_with(|| b_metrics.ranking_estimate.total_cmp(&a_metrics.ranking_estimate))
+        });
+        let selected_candidate = passed_candidates.into_iter().next().map(|(candidate, _)| candidate);
 
         let Some(selected_candidate) = selected_candidate else {
             if let Err(err) = self.backfill_results(now).await {
@@ -724,48 +945,74 @@ const fn candidate_priority_rank(candidate: &EvolutionCandidate) -> u8 {
     }
 }
 
-fn metrics_for_candidate(candidate: &EvolutionCandidate, trend: &TrendAnalysis) -> GateMetrics {
+/// Compute a heuristic selection-only ranking estimate for ordering candidates to test.
+/// This score is NEVER empirical observed gain.
+#[must_use]
+pub fn estimate_candidate_ranking(candidate: &EvolutionCandidate, trend: &TrendAnalysis) -> CandidateRankingEstimate {
     let evidence_boost = ((candidate.evidence_ids.len().min(10) as f64) * 0.005).min(0.05);
-    let signal_improvement = if candidate.target.contains_key("task_type") {
-        trend
+    let (signal_component, basis) = if candidate.target.contains_key("task_type") {
+        let score = trend
             .weakest_task_type
             .as_ref()
-            .map_or(0.06, |weak| (weak.failure_rate * 0.35).clamp(0.01, 0.25))
+            .map_or(0.06, |weak| (weak.failure_rate * 0.35).clamp(0.01, 0.25));
+        (score, "heuristic_task_type_failure_rate".to_string())
     } else if let Some(mem_id) = candidate.target.get("memory_id") {
-        trend
+        let score = trend
             .noise_memories
             .iter()
             .find(|item| &item.memory_id == mem_id)
-            .map_or(0.06, |noise| (f64::from(noise.load_count) * 0.025).clamp(0.03, 0.20))
+            .map_or(0.06, |noise| (f64::from(noise.load_count) * 0.025).clamp(0.03, 0.20));
+        (score, "heuristic_noise_memory_load".to_string())
     } else if let Some(pattern) = candidate.target.get("user_correction_pattern") {
-        trend
+        let score = trend
             .user_correction_clusters
             .iter()
             .find(|cluster| &cluster.pattern == pattern)
-            .map_or(0.05, |cluster| (f64::from(cluster.count) * 0.02).clamp(0.03, 0.18))
+            .map_or(0.05, |cluster| (f64::from(cluster.count) * 0.02).clamp(0.03, 0.18));
+        (score, "heuristic_user_correction_cluster".to_string())
     } else if candidate.target.contains_key("config_snapshot_hash") {
-        trend.lowest_efficiency_config.as_ref().map_or(
-            0.04,
-            |eff| {
-                if eff.token_per_success > 0.0 { 0.045 } else { 0.03 }
-            },
-        )
+        let score = trend
+            .lowest_efficiency_config
+            .as_ref()
+            .map_or(0.04, |eff| if eff.token_per_success > 0.0 { 0.045 } else { 0.03 });
+        (score, "heuristic_config_efficiency".to_string())
     } else {
-        match candidate.priority {
+        let score = match candidate.priority {
             CandidatePriority::High => 0.07,
             CandidatePriority::Medium => 0.045,
             CandidatePriority::Low => 0.03,
-        }
+        };
+        (score, "heuristic_priority_prior".to_string())
     };
-    let average_improvement = (signal_improvement + evidence_boost).clamp(0.0, 0.50);
+    let ranking_estimate = (signal_component + evidence_boost).clamp(0.0, 0.50);
+    CandidateRankingEstimate {
+        ranking_estimate,
+        signal_component,
+        evidence_boost,
+        basis,
+    }
+}
+
+/// Build paired gate metrics for a candidate before empirical candidate evaluation.
+/// Heuristic `ranking_estimate` is strictly separated from `observed_improvement`, which
+/// remains `None` (`"unknown"`) until real paired baseline-vs-candidate evidence is recorded.
+#[must_use]
+pub fn metrics_for_candidate(candidate: &EvolutionCandidate, trend: &TrendAnalysis) -> CandidateGateMetrics {
+    let ranking = estimate_candidate_ranking(candidate, trend);
 
     // Empirical holdout regression and token degradation across observed daily digests.
     let (holdout_regression, token_degradation) = empirical_window_drift(&trend.digests);
+    let observed_gain = ObservedGainReport::unknown();
 
-    GateMetrics {
-        average_improvement,
+    CandidateGateMetrics {
+        ranking_estimate: ranking.ranking_estimate,
+        observed_improvement: None,
+        measurement_source: MeasurementSource::Unknown,
+        paired_case_records: Vec::new(),
         holdout_regression,
         token_degradation,
+        ranking,
+        observed_gain,
     }
 }
 
@@ -1108,3 +1355,172 @@ fn parse_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod prx07_tests {
+    use super::*;
+    use crate::self_system::evolution::replay::{ReplayReport, ReplaySourceKind, ReplayTurnComparison, ReplayVerdict};
+    use std::collections::BTreeMap;
+
+    fn sample_high_priority_candidate() -> EvolutionCandidate {
+        let mut target = BTreeMap::new();
+        target.insert("policy_rule".to_string(), "retry_backoff".to_string());
+        EvolutionCandidate {
+            target,
+            current_value: "old".to_string(),
+            suggested_value: "new".to_string(),
+            evidence_ids: vec!["ev-1".to_string(), "ev-2".to_string()],
+            priority: CandidatePriority::High,
+            backfill_after_days: 3,
+        }
+    }
+
+    fn empty_trend() -> TrendAnalysis {
+        TrendAnalysis {
+            start_date: "2026-12-12".to_string(),
+            end_date: "2026-12-14".to_string(),
+            digests: Vec::new(),
+            noise_memories: Vec::new(),
+            weakest_task_type: None,
+            lowest_efficiency_config: None,
+            user_correction_clusters: Vec::new(),
+            candidates: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn high_priority_candidate_without_measurement_reports_unknown_observed_improvement() {
+        let candidate = sample_high_priority_candidate();
+        let metrics = metrics_for_candidate(&candidate, &empty_trend());
+
+        assert!(
+            metrics.ranking_estimate > 0.0,
+            "heuristic ranking estimate remains available for selection ordering"
+        );
+        assert_eq!(metrics.observed_improvement, None);
+        assert_eq!(metrics.empirical_status_label(), "unknown");
+        assert_eq!(metrics.measurement_source, MeasurementSource::Unknown);
+        assert!(metrics.paired_case_records.is_empty());
+        assert_eq!(metrics.observed_gain.empirical_improved_count, 0);
+        assert_eq!(metrics.observed_gain.empirical_success_count, 0);
+        assert_eq!(metrics.observed_gain.empirical_regressed_count, 0);
+    }
+
+    #[test]
+    fn mirrored_baseline_replay_never_increments_empirical_gain_or_success_counts() {
+        let candidate = sample_high_priority_candidate();
+        let base_metrics = metrics_for_candidate(&candidate, &empty_trend());
+
+        let mirrored_report = ReplayReport {
+            schema_version: 1,
+            replay_id: "rpl-mirrored".to_string(),
+            transcript_id: "tx-mirror".to_string(),
+            candidate_label: "baseline-self-replay".to_string(),
+            evaluated_at: Utc::now(),
+            used_evolution_model: false,
+            source_kind: ReplaySourceKind::MirroredBaseline,
+            empirical_gain_known: false,
+            observed_delta_pass_rate: None,
+            external_side_effects_executed: false,
+            turns_total: 2,
+            baseline_passed_turns: 2,
+            candidate_passed_turns: 0,
+            matched_tool_calls: 0,
+            diverged_tool_calls: 0,
+            verdict: ReplayVerdict::Equivalent,
+            report_path: "replays/rpl-mirrored.json".to_string(),
+            turns: vec![
+                ReplayTurnComparison {
+                    turn_index: 0,
+                    baseline_passed: true,
+                    candidate_passed: false,
+                    baseline_missing: Vec::new(),
+                    baseline_forbidden_hits: Vec::new(),
+                    candidate_missing: Vec::new(),
+                    candidate_forbidden_hits: Vec::new(),
+                    tool_comparisons: Vec::new(),
+                    diverged_tool_calls: 0,
+                    candidate_response_preview: "ok".to_string(),
+                },
+                ReplayTurnComparison {
+                    turn_index: 1,
+                    baseline_passed: true,
+                    candidate_passed: false,
+                    baseline_missing: Vec::new(),
+                    baseline_forbidden_hits: Vec::new(),
+                    candidate_missing: Vec::new(),
+                    candidate_forbidden_hits: Vec::new(),
+                    tool_comparisons: Vec::new(),
+                    diverged_tool_calls: 0,
+                    candidate_response_preview: "ok".to_string(),
+                },
+            ],
+        };
+
+        let observed = ObservedGainReport::from_replay_report(&mirrored_report);
+        let merged = base_metrics.with_observed_gain(observed);
+
+        assert_eq!(merged.measurement_source, MeasurementSource::MirroredBaseline);
+        assert_eq!(merged.observed_improvement, None);
+        assert_eq!(merged.empirical_status_label(), "unknown");
+        assert_eq!(merged.observed_gain.empirical_improved_count, 0);
+        assert_eq!(merged.observed_gain.empirical_success_count, 0);
+        assert_eq!(merged.observed_gain.empirical_regressed_count, 0);
+
+        // Even if paired records claim candidate_passed = true under MirroredBaseline, counts stay 0.
+        let forged = ObservedGainReport::from_paired_records(
+            MeasurementSource::MirroredBaseline,
+            vec![PairedCaseGainRecord {
+                case_id: "case-1".to_string(),
+                baseline_passed: false,
+                candidate_passed: true,
+            }],
+        );
+        assert_eq!(forged.observed_improvement, None);
+        assert_eq!(forged.empirical_improved_count, 0);
+        assert_eq!(forged.empirical_success_count, 0);
+    }
+
+    #[test]
+    fn offline_candidate_and_live_model_rerun_trace_observed_gain_to_paired_records() {
+        let candidate = sample_high_priority_candidate();
+        let records = vec![
+            PairedCaseGainRecord {
+                case_id: "case-a".to_string(),
+                baseline_passed: true,
+                candidate_passed: true,
+            },
+            PairedCaseGainRecord {
+                case_id: "case-b".to_string(),
+                baseline_passed: false,
+                candidate_passed: true,
+            },
+            PairedCaseGainRecord {
+                case_id: "case-c".to_string(),
+                baseline_passed: false,
+                candidate_passed: false,
+            },
+            PairedCaseGainRecord {
+                case_id: "case-d".to_string(),
+                baseline_passed: false,
+                candidate_passed: true,
+            },
+        ];
+
+        let offline = ObservedGainReport::from_paired_records(MeasurementSource::OfflineCandidate, records.clone());
+        let offline_metrics = metrics_for_candidate(&candidate, &empty_trend()).with_observed_gain(offline);
+        assert_eq!(offline_metrics.measurement_source, MeasurementSource::OfflineCandidate);
+        assert_eq!(offline_metrics.observed_improvement, Some(0.5));
+        assert_eq!(offline_metrics.empirical_status_label(), "measured");
+        assert_eq!(offline_metrics.paired_case_records.len(), 4);
+        assert_eq!(offline_metrics.observed_gain.empirical_improved_count, 2);
+        assert_eq!(offline_metrics.observed_gain.empirical_success_count, 3);
+        assert_eq!(offline_metrics.observed_gain.empirical_regressed_count, 0);
+
+        let live = ObservedGainReport::from_paired_records(MeasurementSource::LiveModelRerun, records);
+        let live_metrics = metrics_for_candidate(&candidate, &empty_trend()).with_observed_gain(live);
+        assert_eq!(live_metrics.measurement_source, MeasurementSource::LiveModelRerun);
+        assert_eq!(live_metrics.observed_improvement, Some(0.5));
+        assert_ne!(offline_metrics.measurement_source, live_metrics.measurement_source);
+    }
+}

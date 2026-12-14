@@ -158,8 +158,37 @@ impl ReplayVerdict {
     }
 }
 
+/// Provenance of candidate outputs evaluated in an offline transcript replay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplaySourceKind {
+    /// No candidate transcript or model was supplied; baseline was mirrored for structural replay only.
+    #[default]
+    MirroredBaseline,
+    /// Deterministic offline candidate transcript supplied via `--candidate-transcript`.
+    OfflineCandidate,
+    /// Live candidate model rerun via `EvolutionModel` against recorded tool stubs.
+    LiveModelRerun,
+}
+
+impl ReplaySourceKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MirroredBaseline => "mirrored_baseline",
+            Self::OfflineCandidate => "offline_candidate",
+            Self::LiveModelRerun => "live_model_rerun",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_empirical(self) -> bool {
+        matches!(self, Self::OfflineCandidate | Self::LiveModelRerun)
+    }
+}
+
 /// Persistent offline replay evaluation report stored in `<workspace>/self/evolve/replays/`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReplayReport {
     pub schema_version: u32,
     pub replay_id: String,
@@ -167,6 +196,16 @@ pub struct ReplayReport {
     pub candidate_label: String,
     pub evaluated_at: DateTime<Utc>,
     pub used_evolution_model: bool,
+    /// Provenance of candidate responses (`mirrored_baseline`, `offline_candidate`, or `live_model_rerun`).
+    #[serde(default)]
+    pub source_kind: ReplaySourceKind,
+    /// `true` only when candidate outputs came from a real candidate (`OfflineCandidate` or `LiveModelRerun`).
+    #[serde(default)]
+    pub empirical_gain_known: bool,
+    /// Observed pass-rate delta `(candidate_passed - baseline_passed) / turns_total`, strictly traced
+    /// to paired `turns` records. Always `None` for `MirroredBaseline`.
+    #[serde(default)]
+    pub observed_delta_pass_rate: Option<f64>,
     pub external_side_effects_executed: bool,
     pub turns_total: usize,
     pub baseline_passed_turns: usize,
@@ -177,6 +216,9 @@ pub struct ReplayReport {
     pub report_path: String,
     pub turns: Vec<ReplayTurnComparison>,
 }
+
+/// Alias matching comparative replay report naming.
+pub type ReplayComparisonReport = ReplayReport;
 
 /// Options controlling an offline transcript replay run.
 #[derive(Clone, Debug, Default)]
@@ -220,17 +262,9 @@ pub async fn run_offline_transcript_replay(
     candidate_transcript: Option<&ReplayCandidateTranscript>,
     options: &ReplayRunOptions,
 ) -> Result<ReplayReport> {
-    if transcript.turns.is_empty() {
-        bail!("replay transcript `{}` contains zero turns", transcript.transcript_id);
-    }
-
-    let mut used_model = false;
-    let model_opt = if options.use_evolution_model {
+    let model_opt: Option<Arc<dyn ProposerModel>> = if options.use_evolution_model {
         match EvolutionModel::from_config(config, EvolutionPurpose::Proposer) {
-            Ok(model) => {
-                used_model = true;
-                Some(model)
-            }
+            Ok(model) => Some(model),
             Err(err) => {
                 bail!("--use-model requested for offline replay, but EvolutionModel is unavailable: {err:#}");
             }
@@ -238,6 +272,31 @@ pub async fn run_offline_transcript_replay(
     } else {
         None
     };
+
+    run_offline_transcript_replay_with_model(config, transcript, candidate_transcript, model_opt, options).await
+}
+
+/// Evaluate a recorded transcript offline using an optional caller-supplied [`ProposerModel`]
+/// (or a deterministic `candidate_transcript`, or baseline-only self-replay when neither is given).
+pub async fn run_offline_transcript_replay_with_model(
+    config: &Config,
+    transcript: &ReplayTranscript,
+    candidate_transcript: Option<&ReplayCandidateTranscript>,
+    model_opt: Option<Arc<dyn ProposerModel>>,
+    options: &ReplayRunOptions,
+) -> Result<ReplayReport> {
+    if transcript.turns.is_empty() {
+        bail!("replay transcript `{}` contains zero turns", transcript.transcript_id);
+    }
+
+    let source_kind = if model_opt.is_some() {
+        ReplaySourceKind::LiveModelRerun
+    } else if candidate_transcript.is_some() {
+        ReplaySourceKind::OfflineCandidate
+    } else {
+        ReplaySourceKind::MirroredBaseline
+    };
+    let used_model = source_kind == ReplaySourceKind::LiveModelRerun;
 
     let candidate_label = options
         .candidate_label
@@ -260,8 +319,6 @@ pub async fn run_offline_transcript_replay(
     )?;
 
     let mut turn_comparisons = Vec::with_capacity(transcript.turns.len());
-    let mut baseline_passed_turns = 0usize;
-    let mut candidate_passed_turns = 0usize;
     let mut matched_tool_calls = 0usize;
     let mut diverged_tool_calls = 0usize;
 
@@ -271,9 +328,6 @@ pub async fn run_offline_transcript_replay(
             &turn.expected_substrings,
             &turn.forbidden_substrings,
         );
-        if base_ok {
-            baseline_passed_turns = baseline_passed_turns.saturating_add(1);
-        }
 
         let (candidate_calls, candidate_response) = if let Some(model) = &model_opt {
             run_model_replay_turn(
@@ -291,6 +345,7 @@ pub async fn run_offline_transcript_replay(
             )
         } else {
             // Self-replay baseline mode: mirrors recorded tool calls and baseline response.
+            // Never treated as an empirical candidate measurement.
             let mirrored_calls = turn
                 .recorded_tool_calls
                 .iter()
@@ -312,10 +367,8 @@ pub async fn run_offline_transcript_replay(
             &turn.expected_substrings,
             &turn.forbidden_substrings,
         );
-        let turn_candidate_passed = cand_ok && turn_diverged == 0;
-        if turn_candidate_passed {
-            candidate_passed_turns = candidate_passed_turns.saturating_add(1);
-        }
+        // Mirrored baseline turns must never be counted as empirical candidate passes or improvements.
+        let turn_candidate_passed = source_kind.is_empirical() && cand_ok && turn_diverged == 0;
 
         let preview: String = candidate_response.chars().take(240).collect();
         turn_comparisons.push(ReplayTurnComparison {
@@ -332,15 +385,30 @@ pub async fn run_offline_transcript_replay(
         });
     }
 
-    let verdict = if diverged_tool_calls > 0 {
-        ReplayVerdict::Diverged
-    } else if candidate_passed_turns > baseline_passed_turns {
-        ReplayVerdict::Improved
-    } else if candidate_passed_turns < baseline_passed_turns {
-        ReplayVerdict::Regressed
-    } else {
-        ReplayVerdict::Equivalent
-    };
+    // Derive aggregate metrics strictly from paired per-turn comparison records.
+    let baseline_passed_turns = turn_comparisons.iter().filter(|t| t.baseline_passed).count();
+    let (candidate_passed_turns, empirical_gain_known, observed_delta_pass_rate, verdict) =
+        if source_kind == ReplaySourceKind::MirroredBaseline {
+            let verdict = if diverged_tool_calls > 0 {
+                ReplayVerdict::Diverged
+            } else {
+                ReplayVerdict::Equivalent
+            };
+            (0usize, false, None, verdict)
+        } else {
+            let candidate_passed = turn_comparisons.iter().filter(|t| t.candidate_passed).count();
+            let delta = compute_observed_delta_pass_rate(&turn_comparisons);
+            let verdict = if diverged_tool_calls > 0 {
+                ReplayVerdict::Diverged
+            } else if candidate_passed > baseline_passed_turns {
+                ReplayVerdict::Improved
+            } else if candidate_passed < baseline_passed_turns {
+                ReplayVerdict::Regressed
+            } else {
+                ReplayVerdict::Equivalent
+            };
+            (candidate_passed, delta.is_some(), delta, verdict)
+        };
 
     let evaluated_at = Utc::now();
     let replay_id = compute_replay_id(&transcript.transcript_id, &candidate_label, evaluated_at);
@@ -355,6 +423,9 @@ pub async fn run_offline_transcript_replay(
         candidate_label: candidate_label.clone(),
         evaluated_at,
         used_evolution_model: used_model,
+        source_kind,
+        empirical_gain_known,
+        observed_delta_pass_rate,
         external_side_effects_executed: false,
         turns_total: transcript.turns.len(),
         baseline_passed_turns,
@@ -418,6 +489,15 @@ pub fn list_replay_reports(workspace_dir: &Path, limit: usize) -> Result<Vec<Rep
     reports.sort_by_key(|item| std::cmp::Reverse(item.evaluated_at));
     reports.truncate(limit.max(1));
     Ok(reports)
+}
+
+fn compute_observed_delta_pass_rate(turns: &[ReplayTurnComparison]) -> Option<f64> {
+    if turns.is_empty() {
+        return None;
+    }
+    let baseline_passed = turns.iter().filter(|t| t.baseline_passed).count();
+    let candidate_passed = turns.iter().filter(|t| t.candidate_passed).count();
+    Some((candidate_passed as f64 - baseline_passed as f64) / turns.len() as f64)
 }
 
 fn evaluate_response_assertions(
@@ -715,12 +795,180 @@ mod tests {
             .await
             .expect("replay succeeds");
         assert_eq!(report.verdict, ReplayVerdict::Improved);
+        assert_eq!(report.source_kind, ReplaySourceKind::OfflineCandidate);
+        assert!(report.empirical_gain_known);
+        assert_eq!(report.observed_delta_pass_rate, Some(1.0));
         assert_eq!(report.baseline_passed_turns, 0);
         assert_eq!(report.candidate_passed_turns, 1);
         assert_eq!(report.matched_tool_calls, 1);
         assert_eq!(report.diverged_tool_calls, 0);
         assert!(!report.external_side_effects_executed);
         assert!(Path::new(&report.report_path).is_file());
+    }
+
+    #[tokio::test]
+    async fn mirrored_baseline_replay_reports_unknown_gain_and_does_not_count_improvement() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = Config::default();
+        cfg.workspace_dir = dir.path().to_path_buf();
+
+        let transcript = ReplayTranscript {
+            schema_version: 1,
+            transcript_id: "tx-mirrored-baseline-01".to_string(),
+            description: "Two-turn transcript where baseline passes turn 0 and fails turn 1".to_string(),
+            turns: vec![
+                ReplayTurn {
+                    turn_index: 0,
+                    user_input: "Confirm status".to_string(),
+                    recorded_tool_calls: Vec::new(),
+                    baseline_response: "Branch next is clean.".to_string(),
+                    expected_substrings: vec!["clean".to_string()],
+                    forbidden_substrings: Vec::new(),
+                },
+                ReplayTurn {
+                    turn_index: 1,
+                    user_input: "Check tag".to_string(),
+                    recorded_tool_calls: Vec::new(),
+                    baseline_response: "Status checked.".to_string(),
+                    expected_substrings: vec!["v0.9.27".to_string()],
+                    forbidden_substrings: Vec::new(),
+                },
+            ],
+        };
+
+        let report = run_offline_transcript_replay(&cfg, &transcript, None, &ReplayRunOptions::default())
+            .await
+            .expect("mirrored baseline replay returns report");
+
+        assert_eq!(report.source_kind, ReplaySourceKind::MirroredBaseline);
+        assert!(!report.empirical_gain_known);
+        assert_eq!(report.observed_delta_pass_rate, None);
+        assert_eq!(report.baseline_passed_turns, 1);
+        assert_eq!(
+            report.candidate_passed_turns, 0,
+            "mirrored baseline turns must never increment candidate success/improvement counts"
+        );
+        assert!(report.turns.iter().all(|t| !t.candidate_passed));
+        assert_eq!(report.verdict, ReplayVerdict::Equivalent);
+    }
+
+    struct StubReplayModel {
+        binding: crate::skills::lifecycle::ModelBinding,
+        reply_json: String,
+    }
+
+    #[async_trait::async_trait]
+    impl ProposerModel for StubReplayModel {
+        fn binding(&self) -> &crate::skills::lifecycle::ModelBinding {
+            &self.binding
+        }
+
+        async fn complete(
+            &self,
+            _system: &str,
+            _user: &str,
+            _tally: Arc<TallyCounters>,
+        ) -> std::result::Result<crate::skills::lifecycle::ModelReply, crate::skills::lifecycle::ModelCallError>
+        {
+            Ok(crate::skills::lifecycle::ModelReply {
+                accounting_scope_id: None,
+                text: self.reply_json.clone(),
+                usage: crate::skills::lifecycle::ReportedUsage::default(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_candidate_and_live_model_rerun_distinguish_sources_and_trace_to_turns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = Config::default();
+        cfg.workspace_dir = dir.path().to_path_buf();
+
+        let transcript = ReplayTranscript {
+            schema_version: 1,
+            transcript_id: "tx-paired-sources-01".to_string(),
+            description: "Two-turn transcript for paired empirical attribution".to_string(),
+            turns: vec![
+                ReplayTurn {
+                    turn_index: 0,
+                    user_input: "Turn 0".to_string(),
+                    recorded_tool_calls: Vec::new(),
+                    baseline_response: "baseline ok".to_string(),
+                    expected_substrings: vec!["ok".to_string()],
+                    forbidden_substrings: Vec::new(),
+                },
+                ReplayTurn {
+                    turn_index: 1,
+                    user_input: "Turn 1".to_string(),
+                    recorded_tool_calls: Vec::new(),
+                    baseline_response: "baseline incomplete".to_string(),
+                    expected_substrings: vec!["verified".to_string()],
+                    forbidden_substrings: Vec::new(),
+                },
+            ],
+        };
+
+        let offline_candidate = ReplayCandidateTranscript {
+            candidate_id: "cand-offline-01".to_string(),
+            turns: vec![
+                ReplayCandidateTurn {
+                    turn_index: 0,
+                    proposed_tool_calls: Vec::new(),
+                    candidate_response: "candidate ok".to_string(),
+                },
+                ReplayCandidateTurn {
+                    turn_index: 1,
+                    proposed_tool_calls: Vec::new(),
+                    candidate_response: "candidate verified".to_string(),
+                },
+            ],
+        };
+
+        let offline_report = run_offline_transcript_replay(
+            &cfg,
+            &transcript,
+            Some(&offline_candidate),
+            &ReplayRunOptions::default(),
+        )
+        .await
+        .expect("offline candidate replay");
+        assert_eq!(offline_report.source_kind, ReplaySourceKind::OfflineCandidate);
+        assert!(offline_report.empirical_gain_known);
+        assert!(!offline_report.used_evolution_model);
+        let offline_expected_delta = compute_observed_delta_pass_rate(&offline_report.turns);
+        assert_eq!(offline_report.observed_delta_pass_rate, offline_expected_delta);
+        assert_eq!(offline_report.observed_delta_pass_rate, Some(0.5));
+        assert_eq!(offline_report.verdict, ReplayVerdict::Improved);
+
+        let stub_model: Arc<dyn ProposerModel> = Arc::new(StubReplayModel {
+            binding: crate::skills::lifecycle::ModelBinding {
+                provider_label: "test".to_string(),
+                model: "stub-live-rerun".to_string(),
+                temperature_milli: 0,
+            },
+            reply_json: serde_json::json!({
+                "proposed_tool_calls": [],
+                "response": "live rerun ok and verified"
+            })
+            .to_string(),
+        });
+        let live_report = run_offline_transcript_replay_with_model(
+            &cfg,
+            &transcript,
+            None,
+            Some(stub_model),
+            &ReplayRunOptions::default(),
+        )
+        .await
+        .expect("live model rerun replay");
+        assert_eq!(live_report.source_kind, ReplaySourceKind::LiveModelRerun);
+        assert!(live_report.empirical_gain_known);
+        assert!(live_report.used_evolution_model);
+        let live_expected_delta = compute_observed_delta_pass_rate(&live_report.turns);
+        assert_eq!(live_report.observed_delta_pass_rate, live_expected_delta);
+        assert_eq!(live_report.observed_delta_pass_rate, Some(0.5));
+        assert_eq!(live_report.verdict, ReplayVerdict::Improved);
+        assert_ne!(offline_report.source_kind, live_report.source_kind);
     }
 
     #[tokio::test]
