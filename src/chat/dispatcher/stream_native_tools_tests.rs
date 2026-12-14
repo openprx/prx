@@ -834,6 +834,28 @@ mod tests {
             run.requests.len(),
             stream_completions(&run)
         );
+        if matches!(reply, StubReply::ToolCallCut) {
+            // Guarded streaming turns (`!relayed_visible_text`) discard the partial
+            // truncated tool-call buffer and retry transient mid-stream SSE cuts.
+            // The stub serves final text `done` on request 2; the cut tool call
+            // from request 1 must still never execute (`run.tool_calls == 0`).
+            assert_eq!(
+                run.requests.len(),
+                2,
+                "guarded mid-stream SSE truncation should retry cleanly without executing partial calls"
+            );
+            assert_eq!(
+                stream_completions(&run),
+                vec!["done"],
+                "retry after guarded mid-stream truncation should complete with the recovered reply"
+            );
+            assert!(
+                failures.is_empty(),
+                "recovered guarded mid-stream truncation should not emit a terminal failure: {failures:?}"
+            );
+            let _ = expected_cause;
+            return;
+        }
         assert_eq!(
             run.requests.len(),
             1,
