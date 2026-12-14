@@ -25,6 +25,8 @@ pub(crate) const OMLX_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
 pub(crate) const VLLM_MLX_DEFAULT_BASE_URL: &str = "http://localhost:8000/v1";
 pub(crate) const MLX_LM_DEFAULT_BASE_URL: &str = "http://localhost:8080/v1";
 pub(crate) const TENSVODE_DEFAULT_BASE_URL: &str = "http://127.0.0.1:18080/v1";
+pub const TENSVODE_BASE_URL_ENV: &str = "PRX_TENSVODE_BASE_URL";
+pub const TENSVODE_BASE_URL_FALLBACK_ENV: &str = "TENSVODE_BASE_URL";
 
 pub(crate) fn is_minimax_intl_alias(name: &str) -> bool {
     matches!(
@@ -179,6 +181,77 @@ pub(crate) fn is_mlx_lm_alias(name: &str) -> bool {
 
 pub(crate) fn is_tensvode_alias(name: &str) -> bool {
     matches!(name, "tensvode" | "tv")
+}
+
+fn normalize_tensvode_v1_suffix(stem: &str) -> String {
+    if let Some(prefix) = stem
+        .strip_suffix("/v1/chat/completions")
+        .or_else(|| stem.strip_suffix("/v1/models"))
+    {
+        return format!("{prefix}/v1");
+    }
+    if stem.ends_with("/v1") {
+        return stem.to_string();
+    }
+    format!("{stem}/v1")
+}
+
+/// Normalize a Tensvode endpoint URL so its OpenAI-compatible path cleanly ends with `/v1`.
+///
+/// Examples:
+/// - `http://127.0.0.1:8080` -> `http://127.0.0.1:8080/v1`
+/// - `http://127.0.0.1:8080/` -> `http://127.0.0.1:8080/v1`
+/// - `http://127.0.0.1:18080/v1/` -> `http://127.0.0.1:18080/v1`
+/// - `http://127.0.0.1:8080/v1/chat/completions` -> `http://127.0.0.1:8080/v1`
+#[must_use]
+pub fn normalize_tensvode_base_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return TENSVODE_DEFAULT_BASE_URL.to_string();
+    }
+    if let Ok(mut url) = reqwest::Url::parse(trimmed) {
+        let path = url.path().trim_end_matches('/').to_string();
+        let normalized_path = if path.is_empty() {
+            "/v1".to_string()
+        } else {
+            normalize_tensvode_v1_suffix(&path)
+        };
+        url.set_path(&normalized_path);
+        url.set_fragment(None);
+        return url.to_string();
+    }
+    normalize_tensvode_v1_suffix(trimmed.trim_end_matches('/'))
+}
+
+/// Resolve the Tensvode `/v1` base URL using explicit priority order without mutating process env:
+/// 1. Explicit `endpoint_override` (`api_url`)
+/// 2. `PRX_TENSVODE_BASE_URL`
+/// 3. `TENSVODE_BASE_URL`
+/// 4. `TENSVODE_DEFAULT_BASE_URL` (`http://127.0.0.1:18080/v1`)
+#[must_use]
+pub fn resolve_tensvode_base_url_with_env(
+    endpoint_override: Option<&str>,
+    prx_env: Option<&str>,
+    tv_env: Option<&str>,
+) -> String {
+    let candidate = endpoint_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| prx_env.map(str::trim).filter(|value| !value.is_empty()))
+        .or_else(|| tv_env.map(str::trim).filter(|value| !value.is_empty()));
+    candidate.map_or_else(|| TENSVODE_DEFAULT_BASE_URL.to_string(), normalize_tensvode_base_url)
+}
+
+/// Resolve the Tensvode `/v1` base URL from explicit `endpoint_override`, environment variables
+/// (`PRX_TENSVODE_BASE_URL`, then `TENSVODE_BASE_URL`), or [`TENSVODE_DEFAULT_BASE_URL`].
+#[must_use]
+pub fn resolve_tensvode_base_url(endpoint_override: Option<&str>) -> String {
+    if let Some(explicit) = endpoint_override.map(str::trim).filter(|value| !value.is_empty()) {
+        return normalize_tensvode_base_url(explicit);
+    }
+    let prx_env = std::env::var(TENSVODE_BASE_URL_ENV).ok();
+    let tv_env = std::env::var(TENSVODE_BASE_URL_FALLBACK_ENV).ok();
+    resolve_tensvode_base_url_with_env(None, prx_env.as_deref(), tv_env.as_deref())
 }
 
 pub(crate) fn is_local_openai_compat_alias(name: &str) -> bool {
