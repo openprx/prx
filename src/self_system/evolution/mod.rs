@@ -51,8 +51,9 @@ pub use cycle_types::{
 pub use engine::{CycleResult, EngineCycleInput, EvolutionEngine, FileChange, PendingChange, run_engine_cycle};
 pub use ledger_source::LedgerAnalyzerDataSource;
 pub use lessons::{
-    EvolveLesson, LessonSource, RecordLessonInput, lessons_store_path, list_lessons, record_lesson,
-    record_lesson_outcome, render_lesson_context,
+    EvolveLesson, LessonSource, RecordLessonInput, canonicalize_evolution_domain, expand_domain_aliases,
+    lessons_store_path, list_lessons, map_evolution_domain_to_negative, record_lesson, record_lesson_outcome,
+    render_lesson_context,
 };
 pub use memory_safety::{MemorySafetyFilter, SafetyIssueKind, SourceMetadata};
 pub use negative_ledger::{

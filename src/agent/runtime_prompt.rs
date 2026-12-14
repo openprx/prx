@@ -1,4 +1,37 @@
+use std::path::Path;
+
 use crate::config::Config;
+
+const CODE_WORKSPACE_MARKERS: &[&str] = &[
+    ".git",
+    "Cargo.toml",
+    "package.json",
+    "pyproject.toml",
+    "go.mod",
+    "Makefile",
+    "CMakeLists.txt",
+    "tsconfig.json",
+    "src",
+];
+
+fn is_code_workspace(working_dir: &Path) -> bool {
+    CODE_WORKSPACE_MARKERS
+        .iter()
+        .any(|marker| working_dir.join(marker).exists())
+}
+
+/// Select the evolution lesson domains to recall for the current runtime session.
+///
+/// Always includes `"global"` and `"runtime"`, and adds `"coding"` when the active
+/// working directory looks like a code repository/workspace or when coding tools
+/// are active.
+pub(crate) fn select_lesson_query_domains(working_dir: &Path, native_tools: bool) -> Vec<&'static str> {
+    let mut domains = vec!["global", "runtime"];
+    if native_tools || is_code_workspace(working_dir) {
+        domains.push("coding");
+    }
+    domains
+}
 
 pub(crate) fn build_runtime_system_prompt(
     config: &Config,
@@ -129,13 +162,19 @@ fn build_prompt_at_level(
     } else {
         &[]
     };
+    let effective_working_dir = config.effective_working_dir();
     let mut builder = builder.with_runtime_project_context(
-        config.effective_working_dir().to_path_buf(),
+        effective_working_dir.to_path_buf(),
         config.active_project_id(),
         config.runtime_project_context.clone(),
     );
+    let coding_tools_active = native_tools
+        && ["file_edit", "shell", "build_diagnostics", "git_inspect"]
+            .iter()
+            .any(|tool| crate::tools::capability::policy::core_dependency_is_available(tool, &tiering));
+    let lesson_domains = select_lesson_query_domains(effective_working_dir, coding_tools_active);
     if let Ok(Some(lesson_block)) =
-        crate::self_system::evolution::render_lesson_context(&config.workspace_dir, &["global"], 8, 2400)
+        crate::self_system::evolution::render_lesson_context(&config.workspace_dir, &lesson_domains, 8, 2400)
     {
         builder = builder.add_section(Box::new(LearnedLessonsSection { text: lesson_block }));
     }
@@ -184,6 +223,130 @@ impl crate::agent::prompt::PromptSection for ActivePlanSection {
 
 #[path = "turn_tests/runtime_prompt.rs"]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod lesson_domain_tests {
+    use super::*;
+    use crate::self_system::evolution::lessons::{LessonSource, RecordLessonInput, record_lesson};
+    use tempfile::TempDir;
+
+    #[test]
+    fn select_lesson_query_domains_detects_code_workspace_and_tool_availability() {
+        let plain = TempDir::new().expect("test: plain tempdir");
+        assert_eq!(
+            select_lesson_query_domains(plain.path(), false),
+            vec!["global", "runtime"]
+        );
+        assert_eq!(
+            select_lesson_query_domains(plain.path(), true),
+            vec!["global", "runtime", "coding"]
+        );
+
+        let repo = TempDir::new().expect("test: repo tempdir");
+        std::fs::write(repo.path().join("Cargo.toml"), "[package]\nname = \"demo\"\n").expect("test: write Cargo.toml");
+        assert_eq!(
+            select_lesson_query_domains(repo.path(), false),
+            vec!["global", "runtime", "coding"]
+        );
+    }
+
+    #[test]
+    fn session_restart_recalls_coding_and_runtime_lessons_and_isolates_unrelated_domains() {
+        let workspace = TempDir::new().expect("test: workspace tempdir");
+        std::fs::write(workspace.path().join("Cargo.toml"), "[package]\nname = \"demo\"\n")
+            .expect("test: write Cargo.toml");
+
+        let mut config = Config::default();
+        config.workspace_dir = workspace.path().to_path_buf();
+
+        // Zero-overhead baseline before any lessons.json exists: byte-identical across calls.
+        let baseline_a = build_runtime_system_prompt(&config, "test-model", &[], true);
+        let baseline_b = build_runtime_system_prompt(&config, "test-model", &[], true);
+        assert_eq!(baseline_a, baseline_b);
+        assert!(!baseline_a.contains("## Learned Operational Lessons"));
+
+        // Session 1 records a coding recovery lesson, a runtime lesson, and an unrelated billing lesson.
+        record_lesson(
+            workspace.path(),
+            &RecordLessonInput {
+                scope_tag: "coding".to_string(),
+                source: LessonSource::RetryRecovery,
+                trigger: "running cargo check after feature edits".to_string(),
+                guidance: "verify no-default-features alongside all-targets".to_string(),
+                evidence_id: Some("ep-session1-coding".to_string()),
+                ttl_days: Some(30),
+            },
+        )
+        .expect("test: record coding lesson");
+        record_lesson(
+            workspace.path(),
+            &RecordLessonInput {
+                scope_tag: "runtime".to_string(),
+                source: LessonSource::RetryRecovery,
+                trigger: "calling local webhook".to_string(),
+                guidance: "inspect connection status before retrying".to_string(),
+                evidence_id: Some("ep-session1-runtime".to_string()),
+                ttl_days: Some(30),
+            },
+        )
+        .expect("test: record runtime lesson");
+        record_lesson(
+            workspace.path(),
+            &RecordLessonInput {
+                scope_tag: "billing".to_string(),
+                source: LessonSource::Manual,
+                trigger: "closing monthly ledger".to_string(),
+                guidance: "never-leak-billing-guidance".to_string(),
+                evidence_id: None,
+                ttl_days: Some(30),
+            },
+        )
+        .expect("test: record billing lesson");
+
+        // Simulated restart / Session 2 in the coding workspace recalls coding + runtime,
+        // and does not leak unrelated billing lessons.
+        let mut session2_config = Config::default();
+        session2_config.workspace_dir = workspace.path().to_path_buf();
+        let session2_prompt = build_runtime_system_prompt(&session2_config, "test-model", &[], true);
+        assert!(session2_prompt.contains("## Learned Operational Lessons"));
+        assert!(session2_prompt.contains("verify no-default-features alongside all-targets"));
+        assert!(session2_prompt.contains("inspect connection status before retrying"));
+        assert!(!session2_prompt.contains("never-leak-billing-guidance"));
+
+        // Non-coding workspace with native_tools=false recalls runtime lessons without coding/billing.
+        let plain_workspace = TempDir::new().expect("test: plain workspace tempdir");
+        record_lesson(
+            plain_workspace.path(),
+            &RecordLessonInput {
+                scope_tag: "coding".to_string(),
+                source: LessonSource::RetryRecovery,
+                trigger: "editing rust crate".to_string(),
+                guidance: "coding-only-guidance".to_string(),
+                evidence_id: None,
+                ttl_days: Some(30),
+            },
+        )
+        .expect("test: record plain coding lesson");
+        record_lesson(
+            plain_workspace.path(),
+            &RecordLessonInput {
+                scope_tag: "runtime".to_string(),
+                source: LessonSource::RetryRecovery,
+                trigger: "running tool call".to_string(),
+                guidance: "runtime-session-guidance".to_string(),
+                evidence_id: None,
+                ttl_days: Some(30),
+            },
+        )
+        .expect("test: record plain runtime lesson");
+        let mut plain_config = Config::default();
+        plain_config.workspace_dir = plain_workspace.path().to_path_buf();
+        let plain_prompt = build_runtime_system_prompt(&plain_config, "test-model", &[], false);
+        assert!(plain_prompt.contains("runtime-session-guidance"));
+        assert!(!plain_prompt.contains("coding-only-guidance"));
+    }
+}
 
 /// Remove the generated lazy-skill section when its live reader cannot be
 /// admitted. Only system metadata is affected; user and tool data stay intact.

@@ -16,6 +16,8 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::negative_ledger::NegativeDomain;
+
 const LESSONS_SCHEMA_VERSION: u32 = 1;
 const MAX_LESSONS: usize = 200;
 const MAX_EVIDENCE_IDS: usize = 16;
@@ -23,6 +25,83 @@ const DEFAULT_TTL_DAYS: i64 = 90;
 const MIN_OUTCOMES_FOR_AUTO_RETIRE: u64 = 5;
 const AUTO_RETIRE_EFFECTIVENESS_FLOOR: f64 = 0.25;
 const MAX_FIELD_CHARS: usize = 512;
+
+const CODING_DOMAIN_ALIASES: &[&str] = &["coding", "code", "rust", "s8", "s8_code_proposal", "dev", "programming"];
+const RUNTIME_DOMAIN_ALIASES: &[&str] = &["runtime", "ops", "tool", "tools", "execution", "shell"];
+const L1_DOMAIN_ALIASES: &[&str] = &["l1", "l1_calibration", "calibration"];
+const L2_DOMAIN_ALIASES: &[&str] = &["l2", "l2_skill"];
+const L3_DOMAIN_ALIASES: &[&str] = &["l3", "l3_executable", "executable"];
+const REPLAY_DOMAIN_ALIASES: &[&str] = &["replay"];
+const GLOBAL_DOMAIN_ALIASES: &[&str] = &["global"];
+
+/// Canonicalize an evolution domain / lesson scope tag using the unified taxonomy.
+///
+/// Maps historical aliases (`"code"`, `"rust"`, `"s8"`, `"s8_code_proposal"`, `"dev"`,
+/// `"programming"` -> `"coding"`; `"ops"`, `"tool"`, `"tools"`, `"execution"`, `"shell"`
+/// -> `"runtime"`; `""` / `"all"` -> `"global"`) to their canonical domain identifier
+/// while passing through sanitized custom domains unchanged.
+#[must_use]
+pub fn canonicalize_evolution_domain(raw: &str) -> String {
+    let cleaned = sanitize_raw_domain(raw);
+    if cleaned.is_empty() || cleaned == "global" || cleaned == "all" {
+        return "global".to_string();
+    }
+    if CODING_DOMAIN_ALIASES.contains(&cleaned.as_str()) {
+        return "coding".to_string();
+    }
+    if RUNTIME_DOMAIN_ALIASES.contains(&cleaned.as_str()) {
+        return "runtime".to_string();
+    }
+    if L1_DOMAIN_ALIASES.contains(&cleaned.as_str()) {
+        return "l1".to_string();
+    }
+    if L2_DOMAIN_ALIASES.contains(&cleaned.as_str()) {
+        return "l2".to_string();
+    }
+    if L3_DOMAIN_ALIASES.contains(&cleaned.as_str()) {
+        return "l3".to_string();
+    }
+    if REPLAY_DOMAIN_ALIASES.contains(&cleaned.as_str()) {
+        return "replay".to_string();
+    }
+    cleaned
+}
+
+/// Expand a query or stored domain tag into its canonical domain plus all historical
+/// aliases in the same domain family.
+///
+/// Allows legacy persisted lessons (e.g. `"code"`, `"rust"`, `"s8"`, `"coding"`) and
+/// canonical lessons to match bidirectionally without leaking across unrelated domains.
+#[must_use]
+pub fn expand_domain_aliases(tag: &str) -> Vec<String> {
+    let canonical = canonicalize_evolution_domain(tag);
+    let family: Option<&[&str]> = match canonical.as_str() {
+        "coding" => Some(CODING_DOMAIN_ALIASES),
+        "runtime" => Some(RUNTIME_DOMAIN_ALIASES),
+        "l1" => Some(L1_DOMAIN_ALIASES),
+        "l2" => Some(L2_DOMAIN_ALIASES),
+        "l3" => Some(L3_DOMAIN_ALIASES),
+        "replay" => Some(REPLAY_DOMAIN_ALIASES),
+        "global" => Some(GLOBAL_DOMAIN_ALIASES),
+        _ => None,
+    };
+    family.map_or_else(
+        || vec![canonical],
+        |aliases| aliases.iter().map(|alias| (*alias).to_string()).collect(),
+    )
+}
+
+/// Map any evolution domain or historical alias to the corresponding [`NegativeDomain`].
+#[must_use]
+pub fn map_evolution_domain_to_negative(domain: &str) -> NegativeDomain {
+    match canonicalize_evolution_domain(domain).as_str() {
+        "coding" => NegativeDomain::S8CodeProposal,
+        "l1" => NegativeDomain::L1Calibration,
+        "l3" => NegativeDomain::L3Executable,
+        "replay" => NegativeDomain::Replay,
+        _ => NegativeDomain::L2Skill,
+    }
+}
 
 #[cfg(unix)]
 const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -129,7 +208,7 @@ pub fn lessons_store_path(workspace_dir: &Path) -> PathBuf {
 
 /// Record or reinforce a distilled operational lesson in `<workspace>/self/evolve/lessons.json`.
 pub fn record_lesson(workspace_dir: &Path, input: &RecordLessonInput) -> Result<EvolveLesson> {
-    let scope_tag = normalize_scope_tag(&input.scope_tag);
+    let scope_tag = canonicalize_evolution_domain(&input.scope_tag);
     let trigger = sanitize_field(&input.trigger, MAX_FIELD_CHARS);
     let guidance = sanitize_field(&input.guidance, MAX_FIELD_CHARS);
     if trigger.is_empty() {
@@ -225,18 +304,25 @@ pub fn list_lessons(
 ) -> Result<Vec<EvolveLesson>> {
     let store = load_store(workspace_dir)?;
     let now = Utc::now();
-    let normalized_scope = scope_filter
-        .map(normalize_scope_tag)
-        .filter(|tag| !tag.is_empty() && tag != "all");
+    let filter_aliases: Option<Vec<String>> = scope_filter.and_then(|raw| {
+        let sanitized = sanitize_raw_domain(raw);
+        if sanitized.is_empty() || sanitized == "all" {
+            None
+        } else {
+            Some(expand_domain_aliases(&sanitized))
+        }
+    });
 
     let mut matched: Vec<EvolveLesson> = store
         .lessons
         .into_iter()
         .filter(|lesson| include_inactive || lesson.is_eligible(now))
         .filter(|lesson| {
-            normalized_scope
-                .as_deref()
-                .is_none_or(|scope| lesson.scope_tag == scope || lesson.scope_tag == "global")
+            filter_aliases.as_ref().is_none_or(|aliases| {
+                let lesson_aliases = expand_domain_aliases(&lesson.scope_tag);
+                lesson_aliases.iter().any(|tag| tag == "global")
+                    || lesson_aliases.iter().any(|tag| aliases.contains(tag))
+            })
         })
         .collect();
 
@@ -265,26 +351,29 @@ pub fn render_lesson_context(
     }
     let store = load_store(workspace_dir)?;
     let now = Utc::now();
-    let normalized_tags: Vec<String> = query_tags
-        .iter()
-        .map(|tag| normalize_scope_tag(tag))
-        .filter(|tag| !tag.is_empty())
-        .collect();
+    let expanded_query_tags: Vec<String> = {
+        let mut tags = Vec::new();
+        for raw in query_tags {
+            for alias in expand_domain_aliases(raw) {
+                if !tags.contains(&alias) {
+                    tags.push(alias);
+                }
+            }
+        }
+        tags
+    };
 
     let mut eligible: Vec<EvolveLesson> = store
         .lessons
         .into_iter()
         .filter(|lesson| lesson.is_eligible(now))
         .filter(|lesson| {
-            if normalized_tags.is_empty() {
+            if expanded_query_tags.is_empty() {
                 true
             } else {
-                lesson.scope_tag == "global"
-                    || normalized_tags.iter().any(|tag| {
-                        lesson.scope_tag == *tag
-                            || lesson.scope_tag.contains(tag.as_str())
-                            || tag.contains(lesson.scope_tag.as_str())
-                    })
+                let lesson_aliases = expand_domain_aliases(&lesson.scope_tag);
+                lesson_aliases.iter().any(|tag| tag == "global")
+                    || lesson_aliases.iter().any(|tag| expanded_query_tags.contains(tag))
             }
         })
         .collect();
@@ -294,8 +383,10 @@ pub fn render_lesson_context(
     }
 
     eligible.sort_by(|a, b| {
-        let a_exact = i32::from(normalized_tags.iter().any(|t| t == &a.scope_tag));
-        let b_exact = i32::from(normalized_tags.iter().any(|t| t == &b.scope_tag));
+        let a_aliases = expand_domain_aliases(&a.scope_tag);
+        let b_aliases = expand_domain_aliases(&b.scope_tag);
+        let a_exact = i32::from(a_aliases.iter().any(|tag| expanded_query_tags.contains(tag)));
+        let b_exact = i32::from(b_aliases.iter().any(|tag| expanded_query_tags.contains(tag)));
         b_exact
             .cmp(&a_exact)
             .then_with(|| b.effectiveness_score().total_cmp(&a.effectiveness_score()))
@@ -347,21 +438,16 @@ fn compute_lesson_id(scope_tag: &str, trigger: &str, guidance: &str) -> String {
     format!("les-{prefix}")
 }
 
-fn normalize_scope_tag(raw: &str) -> String {
+fn sanitize_raw_domain(raw: &str) -> String {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
-        return "global".to_string();
+        return String::new();
     }
-    let cleaned: String = trimmed
+    trimmed
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '/'))
         .take(64)
-        .collect();
-    if cleaned.is_empty() {
-        "global".to_string()
-    } else {
-        cleaned
-    }
+        .collect()
 }
 
 fn sanitize_field(raw: &str, max_chars: usize) -> String {
@@ -516,5 +602,207 @@ mod tests {
         assert!(block.contains(&first.lesson_id));
         assert!(block.contains("avoid unwrap()"));
         assert!(!block.contains("delete Cargo.lock"));
+    }
+
+    #[test]
+    fn taxonomy_canonicalizes_aliases_and_maps_negative_domains() {
+        for alias in ["coding", "code", "rust", "s8", "s8_code_proposal", "dev", "programming"] {
+            assert_eq!(canonicalize_evolution_domain(alias), "coding");
+            assert_eq!(
+                map_evolution_domain_to_negative(alias),
+                NegativeDomain::S8CodeProposal,
+                "alias `{alias}` must map to S8CodeProposal"
+            );
+            let expanded = expand_domain_aliases(alias);
+            assert!(expanded.contains(&"coding".to_string()));
+            assert!(expanded.contains(&"rust".to_string()));
+            assert!(expanded.contains(&"s8".to_string()));
+            assert!(!expanded.contains(&"runtime".to_string()));
+        }
+
+        for alias in ["runtime", "ops", "tool", "tools", "execution", "shell"] {
+            assert_eq!(canonicalize_evolution_domain(alias), "runtime");
+            assert_eq!(map_evolution_domain_to_negative(alias), NegativeDomain::L2Skill);
+            let expanded = expand_domain_aliases(alias);
+            assert!(expanded.contains(&"runtime".to_string()));
+            assert!(!expanded.contains(&"coding".to_string()));
+        }
+
+        assert_eq!(canonicalize_evolution_domain(""), "global");
+        assert_eq!(canonicalize_evolution_domain("all"), "global");
+        assert_eq!(canonicalize_evolution_domain("global"), "global");
+        assert_eq!(canonicalize_evolution_domain("billing"), "billing");
+        assert_eq!(expand_domain_aliases("billing"), vec!["billing".to_string()]);
+        assert_eq!(
+            map_evolution_domain_to_negative("l1_calibration"),
+            NegativeDomain::L1Calibration
+        );
+        assert_eq!(
+            map_evolution_domain_to_negative("l3_executable"),
+            NegativeDomain::L3Executable
+        );
+        assert_eq!(map_evolution_domain_to_negative("replay"), NegativeDomain::Replay);
+    }
+
+    #[test]
+    fn legacy_coding_aliases_recall_bidirectionally_and_isolate_unrelated_and_expired_lessons() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = Utc::now();
+        let future = Some(now + Duration::days(30));
+        let past = Some(now - Duration::days(1));
+
+        // Seed legacy persisted lessons directly on disk to simulate pre-taxonomy stores.
+        let store = LessonStoreFile {
+            schema_version: LESSONS_SCHEMA_VERSION,
+            lessons: vec![
+                EvolveLesson {
+                    lesson_id: "les-legacy-coding".to_string(),
+                    scope_tag: "coding".to_string(),
+                    source: LessonSource::RetryRecovery,
+                    trigger: "editing Cargo workspace".to_string(),
+                    guidance: "legacy-coding-guidance".to_string(),
+                    evidence_ids: vec!["ev-1".to_string()],
+                    use_count: 1,
+                    success_after_use: 1,
+                    failure_after_use: 0,
+                    active: true,
+                    created_at: now,
+                    updated_at: now,
+                    expires_at: future,
+                },
+                EvolveLesson {
+                    lesson_id: "les-legacy-code".to_string(),
+                    scope_tag: "code".to_string(),
+                    source: LessonSource::RetryRecovery,
+                    trigger: "refactoring helpers".to_string(),
+                    guidance: "legacy-code-guidance".to_string(),
+                    evidence_ids: vec![],
+                    use_count: 0,
+                    success_after_use: 0,
+                    failure_after_use: 0,
+                    active: true,
+                    created_at: now,
+                    updated_at: now,
+                    expires_at: future,
+                },
+                EvolveLesson {
+                    lesson_id: "les-legacy-rust".to_string(),
+                    scope_tag: "rust".to_string(),
+                    source: LessonSource::UserCorrection,
+                    trigger: "writing clippy-clean rust".to_string(),
+                    guidance: "legacy-rust-guidance".to_string(),
+                    evidence_ids: vec![],
+                    use_count: 0,
+                    success_after_use: 0,
+                    failure_after_use: 0,
+                    active: true,
+                    created_at: now,
+                    updated_at: now,
+                    expires_at: future,
+                },
+                EvolveLesson {
+                    lesson_id: "les-legacy-s8".to_string(),
+                    scope_tag: "s8".to_string(),
+                    source: LessonSource::Episode,
+                    trigger: "running s8 sandbox diff".to_string(),
+                    guidance: "legacy-s8-guidance".to_string(),
+                    evidence_ids: vec![],
+                    use_count: 0,
+                    success_after_use: 0,
+                    failure_after_use: 0,
+                    active: true,
+                    created_at: now,
+                    updated_at: now,
+                    expires_at: future,
+                },
+                EvolveLesson {
+                    lesson_id: "les-runtime-only".to_string(),
+                    scope_tag: "runtime".to_string(),
+                    source: LessonSource::RetryRecovery,
+                    trigger: "polling http endpoint".to_string(),
+                    guidance: "runtime-only-guidance".to_string(),
+                    evidence_ids: vec![],
+                    use_count: 0,
+                    success_after_use: 0,
+                    failure_after_use: 0,
+                    active: true,
+                    created_at: now,
+                    updated_at: now,
+                    expires_at: future,
+                },
+                EvolveLesson {
+                    lesson_id: "les-billing-only".to_string(),
+                    scope_tag: "billing".to_string(),
+                    source: LessonSource::Manual,
+                    trigger: "issuing invoice".to_string(),
+                    guidance: "billing-only-guidance".to_string(),
+                    evidence_ids: vec![],
+                    use_count: 0,
+                    success_after_use: 0,
+                    failure_after_use: 0,
+                    active: true,
+                    created_at: now,
+                    updated_at: now,
+                    expires_at: future,
+                },
+                EvolveLesson {
+                    lesson_id: "les-expired-coding".to_string(),
+                    scope_tag: "coding".to_string(),
+                    source: LessonSource::RetryRecovery,
+                    trigger: "expired build check".to_string(),
+                    guidance: "expired-coding-guidance".to_string(),
+                    evidence_ids: vec![],
+                    use_count: 2,
+                    success_after_use: 2,
+                    failure_after_use: 0,
+                    active: true,
+                    created_at: now - Duration::days(100),
+                    updated_at: now - Duration::days(100),
+                    expires_at: past,
+                },
+            ],
+        };
+        save_store(dir.path(), &store).expect("save legacy store");
+
+        // S8 query (&["rust", "code", "s8"]) recalls all four coding-family legacy tags
+        // without leaking runtime, billing, or expired lessons.
+        let s8_block = render_lesson_context(dir.path(), &["rust", "code", "s8"], 10, 4096)
+            .expect("render s8 context")
+            .expect("s8 block must be non-empty");
+        for expected in [
+            "legacy-coding-guidance",
+            "legacy-code-guidance",
+            "legacy-rust-guidance",
+            "legacy-s8-guidance",
+        ] {
+            assert!(s8_block.contains(expected), "S8 query must recall `{expected}`");
+        }
+        assert!(!s8_block.contains("runtime-only-guidance"));
+        assert!(!s8_block.contains("billing-only-guidance"));
+        assert!(!s8_block.contains("expired-coding-guidance"));
+
+        // Canonical coding query (&["coding"]) matches the exact same coding family.
+        let coding_block = render_lesson_context(dir.path(), &["coding"], 10, 4096)
+            .expect("render coding context")
+            .expect("coding block must be non-empty");
+        for expected in [
+            "legacy-coding-guidance",
+            "legacy-code-guidance",
+            "legacy-rust-guidance",
+            "legacy-s8-guidance",
+        ] {
+            assert!(coding_block.contains(expected), "coding query must recall `{expected}`");
+        }
+        assert!(!coding_block.contains("runtime-only-guidance"));
+        assert!(!coding_block.contains("billing-only-guidance"));
+        assert!(!coding_block.contains("expired-coding-guidance"));
+
+        // Runtime query recalls runtime-only guidance and never leaks coding or billing.
+        let runtime_block = render_lesson_context(dir.path(), &["runtime"], 10, 4096)
+            .expect("render runtime context")
+            .expect("runtime block must be non-empty");
+        assert!(runtime_block.contains("runtime-only-guidance"));
+        assert!(!runtime_block.contains("legacy-coding-guidance"));
+        assert!(!runtime_block.contains("billing-only-guidance"));
     }
 }

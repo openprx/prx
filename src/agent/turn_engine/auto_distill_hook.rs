@@ -13,6 +13,7 @@ use std::path::Path;
 
 use crate::security::redaction::redact_secrets;
 use crate::self_system::evolution::auto_distill::{DistillOutcomeReport, DistillOutcomeRequest, distill_turn_outcome};
+use crate::self_system::evolution::lessons::canonicalize_evolution_domain;
 
 use super::state::TurnState;
 
@@ -68,7 +69,7 @@ pub(super) fn maybe_distill_turn_outcome(
         task_summary,
         failure_trace: Some(failure_trace),
         resolution_summary,
-        domain: domain.to_owned(),
+        domain,
         tags: failing_tools.into_iter().take(MAX_TAGS).collect(),
         failure_occurrences,
         pre_redacted,
@@ -121,12 +122,12 @@ fn collect_unique_tools(traces: &[(String, String)]) -> Vec<String> {
     ordered
 }
 
-fn infer_domain(failing_tools: &[String], recovered_tools: &[String]) -> &'static str {
+fn infer_domain(failing_tools: &[String], recovered_tools: &[String]) -> String {
     let is_coding = failing_tools
         .iter()
         .chain(recovered_tools.iter())
         .any(|tool| CODING_TOOLS.contains(&tool.as_str()));
-    if is_coding { "coding" } else { "runtime" }
+    canonicalize_evolution_domain(if is_coding { "coding" } else { "runtime" })
 }
 
 const SCHEDULED_CARD_HEADER: &str = "[Scheduled task card]";

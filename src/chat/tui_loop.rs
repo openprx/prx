@@ -469,6 +469,7 @@ fn close_saved_session_picker_for_text(
     }
 }
 
+#[cfg(feature = "terminal-tui")]
 /// A printable character typed while the task panel has the focus (tasks
 /// running) returns the focus to the input, where the character lands.
 fn close_task_panel_focus_for_text(
@@ -486,6 +487,7 @@ fn close_task_panel_focus_for_text(
     }
 }
 
+#[cfg(feature = "terminal-tui")]
 fn refresh_at_path_candidates_for_tui(
     mirror: &Arc<parking_lot::Mutex<tui::TuiState>>,
     chat_dispatcher: &dispatcher::ChatDispatcher,
