@@ -76,6 +76,17 @@ migration. The complete list of changes is in the [changelog](../CHANGELOG.md).
   no signal to the process itself; `/rewind` and `/apply` ask for no approval at
   Full.
 
+## 0.9.x updates through 0.9.26
+
+- **Built for Privacy — Sylvode Family (`Tensvode` / `tv`)**: First-class built-in `tensvode` provider (`http://127.0.0.1:18080/v1`, unauthenticated locally, streaming + native tools) pairing OpenPRX with its sister pure-Rust inference and training engine [Tensvode](https://github.com/sylvode/tensvode) (`tv` / `tv-train`) for air-gapped local execution, encrypted NVMe KV persistence, JSON Schema FSM tool calling, and private weight evolution.
+- **Resilient Guarded Streaming & Provider Recovery (`0.9.26`)**: Guarded streaming turns (`prx chat`, `prx chat --message`, tool-call loops) automatically discard unpersisted partial buffers and perform bounded exponential-backoff retries on transient mid-stream I/O timeouts, HTTP body decode/truncation errors (`status = None`), and truncated SSE frames while refusing unsafe replay once visible text has been relayed on unguarded streams. Buffered provider paths (including subagent workers) also treat `error decoding response body` and `unexpected eof` as retryable.
+- **Autonomous Engineering & Multi-Process Planning (`0.9.15`–`0.9.24`)**:
+  - `task_plan` gains DAG `depends_on` validation with cycle detection, `action="next"` ready-step selection, verbatim `verify_cmd`, per-worker isolated plan IDs (`plan_worker-<run_id>.json`), and paused-by-default `promote_to_xin` (`auto_run = false`).
+  - Added pure-Rust `code_outline`, lock-free read-only `git_inspect` (`--no-optional-locks` + `--` revision separator), multi-language `build_diagnostics` with deduplicated root errors, `file_edit` bounded-Levenshtein closest-match hints, and `shell` 30/70 head+tail oversized output preservation.
+- **Online Self-Evolution (`auto-distill` & `evolution autopilot`)**: Post-turn automatic lesson/negative-ledger distillation (redact-before-truncate, canonical deduplication, scheduled-card preamble stripping) coupled with `evolution autopilot` periodic ticks and passing-baseline pinning against regressions.
+- **Ramflux E2EE Group Collaboration (`0.9.20`–`0.9.25`)**: Added `group.peers` roster injection and `reply.text.mentions` handling, plus eliminated conversation-sticky `reply_to` echo/leakage across group turns (verified 5/5 in joint dual-bot `JOINT-BOT-GROUP-01` runs).
+- **Toolchain & Build Hygiene**: Synchronized MSRV and CI/Docker pins to Rust `1.100.1`, hardened BuildKit `Dockerfile` cache mounts, fixed `install.ps1` onboarding guidance (`prx init --interactive`), and made `rust_toolchain_sync_gate.sh` portable across macOS Bash 3.2 and Bash 5.x.
+
 ## Breaking changes
 
 The changelog marks each of these as BREAKING. Install fresh; no migration is

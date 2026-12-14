@@ -1,20 +1,45 @@
 # OpenPRX
 
-Self-hosted AI assistant framework built in Rust. Multi-channel, multi-provider, with built-in self-evolution.
+Self-hosted, privacy-first autonomous AI runtime built in pure Rust. Single binary, model-neutral, multi-channel, multi-process, with built-in online self-evolution — part of the **Sylvode** family alongside [Tensvode](https://github.com/sylvode/tensvode) (`tv` / `tv-train`).
 
 ## Highlights
 
-- **Broad LLM provider catalog** — Anthropic (Console API key), OpenAI, Google Gemini (API key), Ollama, AWS Bedrock, GLM, OpenAI Codex via Sign in with ChatGPT, local runtimes, and compatible endpoints. GitHub Copilot login is disabled. Provider requests send `User-Agent: prx/<version>`.
+- **Built for Privacy (Sylvode Family)** — Pairs natively with [Tensvode](https://github.com/sylvode/tensvode) (`--provider tensvode`, default `http://127.0.0.1:18080/v1`) for 100% local, air-gapped, memory-safe Rust execution and private weight distillation (`tv-train`), with zero cloud data leakage.
+- **Broad LLM provider catalog & resilient streaming** — First-class `tensvode` (`tv`), Anthropic (Console API key), OpenAI, Google Gemini (API key), Qwen/DashScope, DeepSeek, Ollama, AWS Bedrock, GLM, OpenAI Codex via Sign in with ChatGPT, and custom OpenAI-compatible endpoints. Guarded streaming rounds automatically retry transient mid-stream network/body interruptions without duplicating output. Provider requests send `User-Agent: prx/<version>`.
+- **Autonomous Engineering Toolchain** — Structured DAG planning (`task_plan` with `depends_on`, `verify_cmd`, and per-worker plan isolation), pure-Rust `code_outline`, lock-free read-only `git_inspect`, multi-language `build_diagnostics`, atomic `file_edit` with closest-match diagnostics, and isolated OS multi-process subagents (`sessions_spawn` / `spawn_batch`).
+- **Online Self-Evolution (RSI)** — Automatic post-turn failure/lesson distillation (`auto-distill` with redaction and canonical deduplication), `evolution autopilot` periodic ticks with passing-baseline regression pinning, and full-stack synergy with `tv-train` for private local model improvement.
 - **LLM Router** — heuristic routing (capability + Elo + cost + latency), KNN semantic routing (cold-start guard + 100ms timeout fallback)
 - **Advisory decision engine** — bounded intent analysis and turn-outcome records; off by default, never selects tools or grants approval
-- **Multi-channel messaging** — Signal, WhatsApp, Telegram, Discord, Slack, and more
-- **Built-in tools and integrations** — shell, MCP, memory, scheduling, remote nodes, and an integration catalog
+- **Multi-channel messaging & E2EE Ramflux Bridge** — Ramflux E2EE direct/group messaging (with `group.peers` roster injection, `@mention` coordination, and rich A2UI surfaces), Signal, WhatsApp, Telegram, Discord, Slack, and more
+- **Built-in tools and integrations** — shell, MCP (`2026-07-28`), memory, scheduling, remote nodes, and an integration catalog
 - **Xin, from the Chinese word for heart, task engine** — autonomous heartbeat scheduler with 3 execution modes (Rust/LLM/Shell), 3 built-in maintenance tasks, durable Goal/Step execution, and SQLite persistence
-- **Web Console** — browser-based management interface (`console/`)
+- **Web Console** — SolidJS browser-based management interface (`console/`)
 - **Remote Nodes** — control macOS/Linux/Pi devices via `prx-node` agent
-- **Self-Evolution** — autonomous prompt improvement staged through the skills lifecycle
-- **Subagent Spawning** — ordinary fan-out without a global concurrency cap, config inheritance, and explicit bounded recursive grants; live runs listed and ended with `prx tasks`
-- **Extensive automated test suite** — unit, integration, PTY, gateway, migration, and security coverage
+- **Subagent Spawning** — isolated OS child processes and ordinary fan-out without a global concurrency cap, heterogeneous model routing (e.g., frontier cloud main + fast local `tensvode` or budget workers), config inheritance, and live control via `prx tasks`
+- **Extensive automated test suite** — unit, integration, PTY, gateway, architecture-boundary scanners, and security coverage
+
+## Built for Privacy: The Sylvode Family (`OpenPRX` + `Tensvode`)
+
+**OpenPRX (`prx`)** and **[Tensvode](https://github.com/sylvode/tensvode) (`tv` / `tv-train`)** are sister products in the same Sylvode family, engineered together from the ground up for **sovereign, privacy-first AI**:
+
+- **Shared Pure-Rust Memory-Safe DNA**: Both projects are written in pure Rust (Edition 2024, MSRV `1.100.1`) with strict workspace-wide safety lints (`unsafe_code = "deny"`, `unwrap_used = "deny"`, `expect_used = "deny"`), single-binary delivery, and zero vendor SDK build dependencies.
+- **100% Local & Air-Gapped Execution Across Five Accelerators**: Run `tv serve` locally on Apple Silicon Metal, NVIDIA CUDA, Huawei Ascend CANN, AMD ROCm, Intel XMX, or CPU, and connect OpenPRX via its built-in `--provider tensvode` adapter (`http://127.0.0.1:18080/v1`). Prompts, repository code, memory databases, and tool outputs never leave your machine.
+- **Agent-Grade Local Performance & Isolation**: Tensvode delivers sub-millisecond GPU Blit prefix snapshots (`99.8%` KV cache reuse across multi-turn agent loops), high-throughput NVMe SSD KV persistence with optional ChaCha20-Poly1305 AEAD encryption, complete JSON Schema FSM constrained decoding for reliable native tool calls, and `IsolationDomainId` cache partitioning that aligns directly with OpenPRX's per-owner session isolation.
+- **Hybrid & Full-Stack Self-Evolution**: Run completely air-gapped on `tv serve`, or pair a frontier cloud planner with zero-cost local `tensvode` OS subagents (`sessions_spawn` / `spawn_batch`). Verified OpenPRX trajectories and `auto-distill` recovery records can feed directly into `tv-train` for private local SFT/LoRA weight distillation, closing the loop from agent runtime to private model weights.
+
+### Local Privacy-First Quickstart (`OpenPRX` + `Tensvode`)
+
+```sh
+# 1. Start Tensvode locally (Apple Metal / CUDA / CANN / ROCm / XMX / CPU)
+tv pull inkling2-mini
+tv serve --model <path-to-gguf> --host 127.0.0.1 --port 18080
+
+# 2. Point OpenPRX at your local Tensvode server (zero cloud keys required)
+prx init --provider tensvode --model <served-model-id> --native-tools
+prx chat
+```
+
+See [Providers — Tensvode](docs/providers.md#tensvode-tv--tv-train--sylvode-privacy-family-local-runtime) for hybrid multi-model subagent setups and configuration details.
 
 ### LLM Router Flags
 
@@ -116,7 +141,7 @@ cargo build --release --locked --bin prx
          └──────────────────────┬──────────────────────────────┘
                                 │
                           Providers
-              Anthropic · OpenAI · Google · ...
+        Tensvode (tv) · Anthropic · OpenAI · Google · ...
 ```
 
 ## Documentation
@@ -143,6 +168,7 @@ cargo build --release --locked --bin prx
 
 ## Links
 
+- [Tensvode (`tv` / `tv-train`)](https://github.com/sylvode/tensvode) — Sister pure-Rust inference and training engine in the Sylvode privacy family
 - [Documentation](https://docs.openprx.dev/en/prx/) — Full PRX documentation
 - [Community](https://community.openprx.dev) — OpenPRX community forum
 - [OpenPRX](https://openprx.dev) — Project homepage

@@ -94,10 +94,30 @@ setting remains adapter-owned.
 | `ollama` | installed model tags | default `http://localhost:11434`; [list models](https://docs.ollama.com/api/tags) | unauthenticated `GET /api/tags` locally |
 | `llamacpp` | server-loaded model ID | default `http://localhost:8080/v1`; [llama.cpp server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | `GET /v1/models`; capabilities depend on template/server flags |
 | `vllm` | server-loaded model ID | default `http://localhost:8000/v1`; [vLLM OpenAI server](https://docs.vllm.ai/en/stable/serving/openai_compatible_server/) | `GET /v1/models`; tools depend on served model/parser |
-| `tensvode` (`tv`) | server-loaded model ID | default `http://127.0.0.1:18080/v1`; local OpenAI-compatible runtime | `GET /v1/models` (unauthenticated locally); supports streaming & native tools |
+| `tensvode` (`tv`) | server-loaded model ID | default `http://127.0.0.1:18080/v1`; sister Sylvode local runtime ([Tensvode](https://github.com/sylvode/tensvode)) | `GET /v1/models` (unauthenticated locally); streaming, native tools & JSON Schema FSM |
 | `litellm` | proxy alias or upstream model ID | default `http://localhost:4000`; [LiteLLM proxy](https://docs.litellm.ai/) | `GET /v1/models`; upstream capabilities are route-dependent |
 | `huggingface` | router model ID | `https://router.huggingface.co/v1`; [chat completion](https://huggingface.co/docs/inference-providers/en/tasks/chat-completion) | `GET /v1/models`, bearer token |
 | `compatible` | endpoint-defined | configured OpenAI-compatible `/v1` base URL | `GET <base>/models`; capabilities are endpoint/model-dependent |
+
+## Tensvode (`tv` / `tv-train`) — Sylvode Privacy Family Local Runtime
+
+[Tensvode](https://github.com/sylvode/tensvode) (`tv` / `tv-train`) is OpenPRX's sister pure-Rust inference and training engine in the **Sylvode** product family, built specifically for **privacy-first and air-gapped AI**:
+
+- **Zero Cloud Exposure**: `tensvode` is a built-in local provider (`default_provider = "tensvode"`, default endpoint `http://127.0.0.1:18080/v1`) that requires no API key on loopback and sends zero telemetry or user content outside the host.
+- **Shared Rust Safety & Encryption Guarantees**: Like OpenPRX, Tensvode enforces workspace-wide `unsafe_code = "deny"`, `unwrap_used = "deny"`, and `expect_used = "deny"`, runs with zero vendor SDK build dependencies across Apple Silicon Metal, NVIDIA CUDA, Huawei Ascend CANN, AMD ROCm, Intel XMX, and CPU, and supports ChaCha20-Poly1305 AEAD encrypted NVMe KV persistence alongside `IsolationDomainId` multi-tenant KV partitioning.
+- **Purpose-Built for Long-Running PRX Agent Loops**:
+  - Real-time SSE streaming with incremental `delta.tool_calls`, `reasoning_content`, and full JSON Schema finite-state-machine (FSM) constrained decoding so local models emit schema-valid PRX tool arguments.
+  - Sub-millisecond GPU Blit prefix snapshots (`99.8%` prefix KV cache reuse at 32K context) and multi-slot concurrent scheduling accelerate multi-turn coding sessions and parallel `sessions_spawn` / `spawn_batch` OS child processes.
+- **Hybrid Tiering & Private Weight Evolution (`tv-train`)**: Configure `tensvode` either as your primary air-gapped provider or as a named local worker (`[agents.local_worker] provider = "tensvode"`) paired with a cloud planner. Verified OpenPRX trajectories and `auto-distill` lessons can be exported to `tv-train` for private local SFT/LoRA fine-tuning, keeping proprietary code and workflows strictly on-premise.
+
+```sh
+# Start local Tensvode server on loopback
+tv serve --model <path-to-gguf> --host 127.0.0.1 --port 18080
+
+# Configure OpenPRX to use Tensvode natively
+prx init --provider tensvode --model <served-model-id> --native-tools
+prx chat
+```
 
 `xai` keeps the API-key path (`Authorization: Bearer` on `https://api.x.ai/v1`).
 With no API key, a Grok subscription (SuperGrok or X Premium) signs in through
