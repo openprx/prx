@@ -1408,7 +1408,7 @@ mod tests {
         assert!(rew_pass.eligible_rl);
 
         // Failing assertion with 2 cases ran -> verified_assertion_failed (0.0, RL eligible).
-        let mut fail_report = pass_report.clone();
+        let mut fail_report = pass_report;
         fail_report.verified = false;
         fail_report.rounds[0].verify_exit_code = Some(1);
         fail_report.rounds[0].verify_passed = false;
