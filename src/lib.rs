@@ -1045,6 +1045,29 @@ mod cli_subcommands {
             /// Allow invoking the configured EvolutionModel to draft/refine S8 sandbox proposals on regression or recurring failures
             #[clap(long)]
             use_model: bool,
+            /// Opt-in: automatically roll back a non-G0 active strategy generation if the benchmark gate fails
+            #[clap(long)]
+            auto_rollback_strategy: bool,
+        },
+        /// Inspect active strategy generation, lineage, and latest process load receipt
+        #[clap(name = "strategy-status")]
+        StrategyStatus,
+        /// Activate an approved, non-expired strategy generation (e.g. `G1`)
+        #[clap(name = "strategy-activate")]
+        StrategyActivate {
+            /// Strategy generation version id to activate (e.g. `G1`)
+            #[clap(long)]
+            version_id: Text,
+        },
+        /// Roll back the active strategy generation to its predecessor (or disable when no prior version exists)
+        #[clap(name = "strategy-rollback")]
+        StrategyRollback {
+            /// Human-readable reason recorded in the rollback audit trail
+            #[clap(long, default_value = "manual_cli_rollback")]
+            reason: Text,
+            /// Optional run identifier associated with this rollback receipt
+            #[clap(long)]
+            run_id: Option<Text>,
         },
     }
 
