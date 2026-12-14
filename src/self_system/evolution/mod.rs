@@ -27,6 +27,7 @@ pub mod safety_utils;
 pub mod scheduler;
 pub mod storage;
 pub mod trace;
+pub mod tv_contracts;
 
 pub use analyzer::{AnalyzerDataSource, CandidatePriority, EvolutionAnalyzer, EvolutionCandidate, TrendAnalysis};
 pub use auto_distill::{
@@ -90,6 +91,15 @@ pub use s8_sandbox_loop::{
 pub use scheduler::EvolutionScheduler;
 pub use storage::{AsyncJsonlWriter, JsonlRetentionPolicy, JsonlStoragePaths};
 pub use trace::{TraceContext, current_trace, with_trace};
+pub use tv_contracts::{
+    GrpoGroupFilterReport, RULE_VERSION_REWARD_TRUTH_V2_1, S8EvidenceContext, SCHEMA_EVIDENCE_V1, SCHEMA_PAIR_V1,
+    SCHEMA_REWARD_V1, SCHEMA_ROLLOUT_V1, SCHEMA_RUN_V1, SCHEMA_SNAPSHOT_V1, SCHEMA_SPLIT_REGISTRY_V1,
+    SCHEMA_STEP_LABEL_V1, SCHEMA_STEP_RECEIPT_V1, TvEvidenceAttestation, TvEvidenceExit, TvEvidenceMetrics,
+    TvEvidenceOutcome, TvEvidenceV1, TvResourceEvent, TvRewardV1, TvSplitKind, TvSplitRegistryEntryV1,
+    build_tv_evidence_from_s8, evaluate_reward_truth_v2_1, filter_grpo_eligible_groups, is_attributed_oom_event,
+    normalized_task_digest, parse_strict_jsonl_file, validate_split_registry_entries, validate_tv_evidence_v1,
+    verify_no_duplicate_json_keys, write_canonical_jsonl_atomic,
+};
 
 #[cfg(test)]
 mod rsi_e2e_tests;
