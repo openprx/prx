@@ -36,6 +36,7 @@ pub mod reliable;
 pub(crate) mod retry_notice;
 pub mod router;
 pub mod selection;
+pub mod tensvode;
 pub mod traits;
 pub mod utf8_stream;
 pub mod xai;
@@ -702,15 +703,18 @@ fn create_provider_with_url_and_options(k: &str, c: CredInput<'_>, u: OptStr<'_>
             name,
             runtime_opts,
         )),
-        alias if is_tensvode_alias(alias) => Ok(build_local_openai_compat_provider(
-            "Tensvode",
-            TENSVODE_DEFAULT_BASE_URL,
-            "tensvode",
-            endpoint_override,
-            token_ref,
-            name,
-            runtime_opts,
-        )),
+        alias if is_tensvode_alias(alias) => {
+            let resolved_base_url = resolve_tensvode_base_url(endpoint_override);
+            Ok(build_local_openai_compat_provider(
+                "Tensvode",
+                TENSVODE_DEFAULT_BASE_URL,
+                "tensvode",
+                Some(resolved_base_url.as_str()),
+                token_ref,
+                name,
+                runtime_opts,
+            ))
+        }
         alias if is_huggingface_alias(alias) => Ok(Box::new(
             OpenAiCompatibleProvider::new(
                 "Hugging Face",
