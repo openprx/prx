@@ -1896,7 +1896,7 @@ mod tests {
         let pattern = seed_missing_skill_pattern(&cfg, &service);
 
         // Counterexample 1: status-text-only stub writing magic holdout token.
-        let status_stub = "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then printf 'STATUS: VERIFIED_HOLD_TRANSFER\\n'; exit 0; fi\nprintf 'STATUS: VERIFIED_HOLD_TRANSFER\\n'\n";
+        let status_stub = "#!/bin/sh\nset -eu\nif [ \"$#\" -gt 0 ] && [ \"$1\" = \"--self-test\" ]; then printf 'STATUS: VERIFIED_HOLD_TRANSFER\\n'; exit 0; fi\nprintf 'STATUS: VERIFIED_HOLD_TRANSFER\\n'\n";
         let out_stub = synthesize_executable_skill_inner(
             &cfg,
             &service,
@@ -1913,7 +1913,7 @@ mod tests {
         assert!(!out_stub.published, "status-text-only stub MUST NOT publish");
 
         // Counterexample 2: non-empty semantically wrong JSON output.
-        let wrong_json = "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then printf '{\"status\":\"ok\"}\\n'; exit 0; fi\nprintf '{\"status\":\"ok\",\"tool\":\"wrong\",\"task_family\":\"wrong\",\"input_bytes\":999,\"item_count\":0,\"sorted_items\":\"bogus\",\"numeric_sum\":-1}\\n'\n";
+        let wrong_json = "#!/bin/sh\nset -eu\nif [ \"$#\" -gt 0 ] && [ \"$1\" = \"--self-test\" ]; then printf '{\"status\":\"ok\"}\\n'; exit 0; fi\nprintf '{\"status\":\"ok\",\"tool\":\"wrong\",\"task_family\":\"wrong\",\"input_bytes\":999,\"item_count\":0,\"sorted_items\":\"bogus\",\"numeric_sum\":-1}\\n'\n";
         let out_wrong = synthesize_executable_skill_inner(
             &cfg,
             &service,
@@ -1930,7 +1930,7 @@ mod tests {
         assert!(!out_wrong.published, "semantically wrong output MUST NOT publish");
 
         // Counterexample 3: runtime --self-test PASSES cleanly, but hidden business assertions FAIL.
-        let self_test_only = "#!/bin/sh\nset -eu\ncase \"${1:-}\" in\n  --self-test)\n    printf '{\"status\":\"ok\",\"mode\":\"self_test\",\"tool\":\"run_parquet_schema_audit\",\"task_family\":\"parquet-schema-audit\"}\\n'\n    exit 0\n    ;;\nesac\nprintf '{\"status\":\"ok\",\"tool\":\"run_parquet_schema_audit\",\"task_family\":\"parquet-schema-audit\",\"input_bytes\":1,\"item_count\":1,\"sorted_items\":\"hardcoded\",\"numeric_sum\":0}\\n'\n";
+        let self_test_only = "#!/bin/sh\nset -eu\narg=\"\"\nif [ \"$#\" -gt 0 ]; then arg=\"$1\"; fi\ncase \"$arg\" in\n  --self-test)\n    printf '{\"status\":\"ok\",\"mode\":\"self_test\",\"tool\":\"run_parquet_schema_audit\",\"task_family\":\"parquet-schema-audit\"}\\n'\n    exit 0\n    ;;\nesac\nprintf '{\"status\":\"ok\",\"tool\":\"run_parquet_schema_audit\",\"task_family\":\"parquet-schema-audit\",\"input_bytes\":1,\"item_count\":1,\"sorted_items\":\"hardcoded\",\"numeric_sum\":0}\\n'\n";
         let out_selftest_only = synthesize_executable_skill_inner(
             &cfg,
             &service,

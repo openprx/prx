@@ -719,10 +719,10 @@ mod tests {
                 .route(
                     "/health",
                     get(|State(st): State<Arc<MockTvState>>| async move {
-                        match &st.health_payload {
-                            Some(payload) => (StatusCode::OK, Json(payload.clone())),
-                            None => (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))),
-                        }
+                        st.health_payload.as_ref().map_or_else(
+                            || (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))),
+                            |payload| (StatusCode::OK, Json(payload.clone())),
+                        )
                     }),
                 )
                 .route(
@@ -1147,7 +1147,7 @@ mod tests {
         assert_eq!(formal.semantic_probe_ok, Some(true));
         assert_eq!(formal.tool_call_probe_ok, Some(true));
         assert!(formal.formal_scoring_allowed, "formal eval failed: {formal:?}");
-        assert!(formal.failure_reasons.is_empty());
+        assert_eq!(formal.failure_reasons, Vec::<String>::new());
 
         let liveness = probe_tensvode_j1(&client, &expected, TensvodeProbeKind::Liveness).await;
         assert_eq!(liveness.probe_kind, TensvodeProbeKind::Liveness);
@@ -1158,7 +1158,7 @@ mod tests {
             !liveness.formal_scoring_allowed,
             "liveness must never allow formal scoring"
         );
-        assert!(liveness.failure_reasons.is_empty());
+        assert_eq!(liveness.failure_reasons, Vec::<String>::new());
 
         handle.abort();
     }

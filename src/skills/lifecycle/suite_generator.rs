@@ -1039,7 +1039,7 @@ mod tests {
         // Overlapping task_family between Promotion and FinalBlind must also fail.
         let mut promo_vs_blind = frozen.suite().cases.clone();
         if let Some(hold_case) = promo_vs_blind.iter_mut().find(|c| c.split == EvalSplit::Holdout) {
-            hold_case.task_family = shared_family.clone();
+            hold_case.task_family = shared_family;
         }
         let err2 = validate_split_isolation(&promo_vs_blind)
             .expect_err("overlapping task_family across Promotion and FinalBlind must fail");

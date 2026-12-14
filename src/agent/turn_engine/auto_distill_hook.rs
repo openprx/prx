@@ -1468,7 +1468,7 @@ mod tests {
         ];
         let (paired_recs, unrec) = analyze_causal_recoveries(&paired_same_target);
         assert_eq!(paired_recs.len(), 1);
-        assert!(unrec.is_empty());
+        assert_eq!(unrec, Vec::<usize>::new());
         assert_eq!(paired_recs[0].failing_tool, "file_edit");
         assert_eq!(paired_recs[0].recovery_tool, "file_write");
     }
@@ -1528,7 +1528,10 @@ mod tests {
             ChatMessage::tool(serde_json::json!({"tool_call_id": "tc-2", "content": "applied cleanly"}).to_string()),
             ChatMessage::assistant("Done."),
         ];
-        assert!(extract_injected_lesson_ids_from_history(&disabled_history).is_empty());
+        assert_eq!(
+            extract_injected_lesson_ids_from_history(&disabled_history),
+            Vec::<String>::new()
+        );
         let _ = maybe_distill_turn_from_history(dir.path(), "refactor third handler", &clean_state, &disabled_history);
 
         let after_disabled = list_lessons(dir.path(), Some("coding"), false, 10).expect("list");

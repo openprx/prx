@@ -864,14 +864,14 @@ async fn prx02_s8_verifies_all_failing_cases_and_output_assertions_without_short
     assert!(rep_both.verified);
     assert!(rep_both.live_repo_untouched);
     let r_ok = rep_both.rounds.first().expect("e2e: ok round");
-    assert!(r_ok.failed_case_ids.is_empty());
+    assert_eq!(r_ok.failed_case_ids, Vec::<String>::new());
     assert!(r_ok.entered_full_regression);
     assert!(r_ok.full_regression_passed);
     assert!(r_ok.holdout_passed);
     let ev = rep_both.verification_evidence.expect("e2e: verification evidence");
     assert_eq!(ev.tier, ProposalVerificationTier::Promotable);
     assert!(ev.promotable);
-    assert!(ev.promotion_block_reasons.is_empty());
+    assert_eq!(ev.promotion_block_reasons, Vec::<String>::new());
     assert!(ev.original_failures_reverified);
     assert!(ev.full_regression_passed);
     assert!(ev.holdout_passed);
@@ -1110,7 +1110,7 @@ async fn prx04_s8_enforces_fail_closed_promotion_rules() {
     let full_ev = full_rep.verification_evidence.expect("e2e: full ev");
     assert_eq!(full_ev.tier, ProposalVerificationTier::Promotable);
     assert!(full_ev.promotable);
-    assert!(full_ev.promotion_block_reasons.is_empty());
+    assert_eq!(full_ev.promotion_block_reasons, Vec::<String>::new());
     assert_ne!(full_ev.parent_artifact_digest, full_ev.candidate_artifact_digest);
     assert!(full_ev.original_repo_clean);
     assert!(

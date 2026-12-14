@@ -1111,7 +1111,7 @@ mod tests {
 
         // Injection-disabled turn context carries zero markers and cannot attribute outcomes.
         let ids_when_disabled = extract_injected_lesson_ids(base_prompt);
-        assert!(ids_when_disabled.is_empty());
+        assert_eq!(ids_when_disabled, Vec::<String>::new());
         assert!(
             !record_attributed_lesson_outcome(dir.path(), &ids_when_disabled, &lesson.lesson_id, true, "turn-disabled")
                 .expect("disabled attribution")

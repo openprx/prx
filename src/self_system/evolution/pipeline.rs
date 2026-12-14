@@ -1400,7 +1400,7 @@ mod prx07_tests {
         assert_eq!(metrics.observed_improvement, None);
         assert_eq!(metrics.empirical_status_label(), "unknown");
         assert_eq!(metrics.measurement_source, MeasurementSource::Unknown);
-        assert!(metrics.paired_case_records.is_empty());
+        assert_eq!(metrics.paired_case_records, Vec::<PairedCaseGainRecord>::new());
         assert_eq!(metrics.observed_gain.empirical_improved_count, 0);
         assert_eq!(metrics.observed_gain.empirical_success_count, 0);
         assert_eq!(metrics.observed_gain.empirical_regressed_count, 0);

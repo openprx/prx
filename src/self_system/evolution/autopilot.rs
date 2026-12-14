@@ -958,7 +958,7 @@ mod tests {
         assert_eq!(g0_loaded.receipt.loaded_version_id, "G0");
         assert_eq!(g0_loaded.receipt.parent_version_id, None);
         let g0_digest = g0_loaded.receipt.strategy_digest_sha256.clone();
-        let g0_rules = g0_loaded.rules.clone().expect("test: G0 rules present");
+        let g0_rules = g0_loaded.rules.expect("test: G0 rules present");
 
         #[cfg(unix)]
         {
@@ -1361,7 +1361,7 @@ mod tests {
 
         let head_before = run_git(&["rev-parse", "HEAD"]);
         let status_before = run_git(&["status", "--porcelain"]);
-        assert!(status_before.is_empty());
+        assert_eq!(status_before, "");
 
         // Activate G1 and seed recurring failure so the strategy classifier actively runs.
         let g1_rec = StrategyGenerationRecord::new("G1", Some("G0".to_string()), "stage-patrol", candidate_g1_rules())
@@ -1414,7 +1414,7 @@ mod tests {
 
         // Live git repository MUST remain byte-for-byte untouched.
         assert_eq!(run_git(&["rev-parse", "HEAD"]), head_before);
-        assert!(run_git(&["status", "--porcelain"]).is_empty());
+        assert_eq!(run_git(&["status", "--porcelain"]), "");
         assert_eq!(
             fs::read_to_string(&tracked).expect("test: read tracked"),
             "immutable live content\n"

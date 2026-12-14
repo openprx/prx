@@ -1102,13 +1102,13 @@ mod tests {
         modified_case_a.expected_substring = Some("ALPHA-V2".to_string());
         let mutated_suite = BenchmarkSuiteManifest {
             suite_id: "order-test".to_string(),
-            cases: vec![modified_case_a, case_b.clone()],
+            cases: vec![modified_case_a, case_b],
         };
         let mutated_report = run_benchmark_gate(dir.path(), &mutated_suite, Some(&baseline)).expect("test: mutated");
         assert_eq!(mutated_report.baseline_status, "mismatched_requires_parent_rerun");
         assert!(!mutated_report.gate_passed);
-        assert!(mutated_report.improved_cases.is_empty());
-        assert!(mutated_report.regressed_cases.is_empty());
+        assert_eq!(mutated_report.improved_cases, Vec::<String>::new());
+        assert_eq!(mutated_report.regressed_cases, Vec::<String>::new());
 
         // Replacing same-count case with different ID rejects baseline reuse.
         let replaced_suite = BenchmarkSuiteManifest {
@@ -1161,7 +1161,7 @@ mod tests {
         assert_eq!(flat.baseline_status, "matched");
         assert_eq!(flat.outcome_classification, "flat_non_passing");
         assert!(!flat.gate_passed);
-        assert!(flat.improved_cases.is_empty());
+        assert_eq!(flat.improved_cases, Vec::<String>::new());
         assert_eq!(flat.delta_pass_rate, 0.0);
 
         // Legacy raw `[false, false]` JSON array cannot claim improvement even if candidate passes.
@@ -1195,7 +1195,7 @@ mod tests {
             run_benchmark_gate(dir.path(), &passing_suite, Some(&legacy_snapshot)).expect("test: legacy rejected");
         assert_eq!(legacy_report.baseline_status, "legacy_array_rejected");
         assert!(!legacy_report.gate_passed);
-        assert!(legacy_report.improved_cases.is_empty());
+        assert_eq!(legacy_report.improved_cases, Vec::<String>::new());
 
         // Empty suite cannot pass.
         let empty_suite = BenchmarkSuiteManifest {
