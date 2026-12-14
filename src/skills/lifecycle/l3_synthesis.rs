@@ -102,6 +102,40 @@ const PRIVATE_FILE_MODE: u32 = 0o600;
 #[cfg(unix)]
 const PRIVATE_EXEC_MODE: u32 = 0o700;
 
+/// Hidden evaluator-side business test variant executed against a synthesized L3 executable.
+/// Inputs and expected computed outputs live ONLY on the evaluator side and are never
+/// embedded into synthesis prompts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L3BusinessEvalCase {
+    pub case_id: String,
+    pub hidden_input_group: String,
+    pub input_payload: String,
+    pub expected_input_bytes: usize,
+    pub expected_item_count: usize,
+    pub expected_sorted_items: String,
+    pub expected_numeric_sum: i64,
+}
+
+/// Per-case result emitted by the independent L3 business assertion evaluator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L3BusinessCaseResult {
+    pub case_id: String,
+    pub hidden_input_group: String,
+    pub passed: bool,
+    pub exit_code: Option<i32>,
+    pub failure_reason: Option<String>,
+}
+
+/// Independent evaluator-side business-scoring outcome required before publishing an L3 bundle.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L3BusinessEvalOutcome {
+    pub passed: bool,
+    pub cases_total: usize,
+    pub cases_passed: usize,
+    pub summary: String,
+    pub case_results: Vec<L3BusinessCaseResult>,
+}
+
 /// Persistent receipt written to `<workspace>/self/skill-lifecycle/l3_synthesized/<pattern_id>.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct L3SynthesisOutcome {
@@ -122,6 +156,10 @@ pub struct L3SynthesisOutcome {
     pub qa_passed: bool,
     pub qa_verdict: String,
     pub qa_summary: String,
+    #[serde(default)]
+    pub business_eval_passed: bool,
+    #[serde(default)]
+    pub business_eval: Option<L3BusinessEvalOutcome>,
     pub published: bool,
     pub published_skill_id: Option<String>,
     pub published_generation: Option<u64>,
@@ -263,13 +301,15 @@ pub fn validate_synthesized_script_safety(script: &str) -> Result<()> {
     Ok(())
 }
 
-fn deterministic_fallback_script(tool_name: &str, pattern: &KnowledgePattern) -> String {
-    let safe_family: String = pattern
-        .task_family
-        .chars()
+fn sanitize_ascii_family(raw: &str) -> String {
+    raw.chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.'))
         .take(64)
-        .collect();
+        .collect()
+}
+
+fn deterministic_fallback_script(tool_name: &str, pattern: &KnowledgePattern) -> String {
+    let safe_family = sanitize_ascii_family(&pattern.task_family);
     let safe_statement: String = pattern
         .statement
         .chars()
@@ -296,8 +336,12 @@ case \"${{1:-}}\" in\n\
 esac\n\
 \n\
 INPUT_PAYLOAD=\"${{*:-}}\"\n\
-printf '{{\"status\":\"ok\",\"tool\":\"%s\",\"task_family\":\"%s\",\"guidance\":\"%s\",\"input_bytes\":%d}}\\n' \\\n\
-  \"$TOOL_NAME\" \"$TASK_FAMILY\" \"$LESSON_SUMMARY\" \"${{#INPUT_PAYLOAD}}\"\n"
+INPUT_BYTES=${{#INPUT_PAYLOAD}}\n\
+ITEM_COUNT=$(printf '%s\\n' \"$INPUT_PAYLOAD\" | awk -F'[,;]' '{{for(i=1;i<=NF;i++) if($i != \"\") c++}} END{{print c+0}}')\n\
+SORTED_ITEMS=$(printf '%s\\n' \"$INPUT_PAYLOAD\" | tr ',;' '\\n' | sed '/^$/d' | LC_ALL=C sort | paste -sd ',' -)\n\
+NUMERIC_SUM=$(printf '%s\\n' \"$INPUT_PAYLOAD\" | awk -F'[,;]' '{{for(i=1;i<=NF;i++) if($i ~ /^-?[0-9]+$/) s+=$i}} END{{print s+0}}')\n\
+printf '{{\"status\":\"ok\",\"tool\":\"%s\",\"task_family\":\"%s\",\"guidance\":\"%s\",\"input_bytes\":%d,\"item_count\":%d,\"sorted_items\":\"%s\",\"numeric_sum\":%d}}\\n' \\\n\
+  \"$TOOL_NAME\" \"$TASK_FAMILY\" \"$LESSON_SUMMARY\" \"$INPUT_BYTES\" \"$ITEM_COUNT\" \"$SORTED_ITEMS\" \"$NUMERIC_SUM\"\n"
     )
 }
 
@@ -537,14 +581,284 @@ fn copy_bundle_to_qa_scratch(bundle: &Bundle, scratch_dir: &Path) -> Result<()> 
     Ok(())
 }
 
+fn shell_single_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\"'\"'"))
+}
+
+/// Compute evaluator-side expected semantic fields for any delimited input payload.
+#[must_use]
+pub fn compute_expected_l3_business_case(
+    case_id: &str,
+    hidden_input_group: &str,
+    input_payload: &str,
+) -> L3BusinessEvalCase {
+    let mut items: Vec<String> = input_payload
+        .split([',', ';'])
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let expected_numeric_sum: i64 = items.iter().filter_map(|item| item.parse::<i64>().ok()).sum();
+    items.sort();
+    L3BusinessEvalCase {
+        case_id: case_id.to_string(),
+        hidden_input_group: hidden_input_group.to_string(),
+        input_payload: input_payload.to_string(),
+        expected_input_bytes: input_payload.len(),
+        expected_item_count: items.len(),
+        expected_sorted_items: items.join(","),
+        expected_numeric_sum,
+    }
+}
+
+/// Build deterministic unseen hidden business test variants keyed off `(tool_name, task_family)`.
+/// None of these inputs or expected outputs are ever embedded in synthesis prompts.
+#[must_use]
+pub fn build_hidden_l3_business_cases(tool_name: &str, task_family: &str) -> Vec<L3BusinessEvalCase> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"prx-l3-hidden-business-v1\0");
+    hasher.update(tool_name.as_bytes());
+    hasher.update([0]);
+    hasher.update(task_family.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    let tag_a: String = digest.chars().take(6).collect();
+    let tag_b: String = digest.chars().skip(6).take(6).collect();
+
+    vec![
+        compute_expected_l3_business_case(
+            "l3_hidden_alpha",
+            "l3_hidden_group_alpha",
+            &format!("delta,alpha,tok_{tag_a},12,8"),
+        ),
+        compute_expected_l3_business_case(
+            "l3_hidden_beta",
+            "l3_hidden_group_beta",
+            &format!("omega,beta,tok_{tag_b},19,23"),
+        ),
+    ]
+}
+
+fn json_usize(v: &serde_json::Value, key: &str) -> Option<usize> {
+    v.get(key)
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|n| usize::try_from(n).ok())
+}
+
+fn validate_l3_business_stdout(
+    bundle_kind: L3BundleKind,
+    stdout: &str,
+    expected_tool_name: &str,
+    expected_task_family: &str,
+    case: &L3BusinessEvalCase,
+) -> std::result::Result<(), String> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Err("empty stdout from hidden business invocation".to_string());
+    }
+    let parsed: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|err| format!("stdout is not valid structured JSON (rejected status-only/plain stub): {err}"))?;
+    let safe_family = sanitize_ascii_family(expected_task_family);
+
+    match bundle_kind {
+        L3BundleKind::Script => {
+            if parsed.get("status").and_then(serde_json::Value::as_str) != Some("ok")
+                || parsed.get("tool").and_then(serde_json::Value::as_str) != Some(expected_tool_name)
+                || parsed.get("task_family").and_then(serde_json::Value::as_str) != Some(safe_family.as_str())
+            {
+                return Err(format!(
+                    "script identity fields mismatch (expected status=ok, tool={expected_tool_name}, task_family={safe_family})"
+                ));
+            }
+            if json_usize(&parsed, "input_bytes") != Some(case.expected_input_bytes)
+                || json_usize(&parsed, "item_count") != Some(case.expected_item_count)
+                || parsed.get("sorted_items").and_then(serde_json::Value::as_str)
+                    != Some(case.expected_sorted_items.as_str())
+                || parsed.get("numeric_sum").and_then(serde_json::Value::as_i64) != Some(case.expected_numeric_sum)
+            {
+                return Err(format!(
+                    "script computed fields mismatch (expected bytes={}, count={}, sorted=`{}`, sum={})",
+                    case.expected_input_bytes,
+                    case.expected_item_count,
+                    case.expected_sorted_items,
+                    case.expected_numeric_sum
+                ));
+            }
+        }
+        L3BundleKind::MultiFile => {
+            if parsed.get("status").and_then(serde_json::Value::as_str) != Some("ok")
+                || parsed.get("mode").and_then(serde_json::Value::as_str) != Some("run")
+                || parsed.get("tool").and_then(serde_json::Value::as_str) != Some(expected_tool_name)
+                || parsed.get("task_family").and_then(serde_json::Value::as_str) != Some(safe_family.as_str())
+                || parsed.get("detail").and_then(serde_json::Value::as_str) != Some(case.input_payload.as_str())
+            {
+                return Err("multi-file output failed hidden payload semantic assertions".to_string());
+            }
+        }
+        L3BundleKind::Mcp => {
+            let result = parsed
+                .get("result")
+                .ok_or_else(|| "MCP tools/call response missing `result`".to_string())?;
+            if result.get("isError").and_then(serde_json::Value::as_bool) != Some(false) {
+                return Err("MCP tools/call returned `isError != false`".to_string());
+            }
+            let inner_text = result
+                .get("content")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(|item| item.get("text"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "MCP tools/call response missing `result.content[0].text`".to_string())?;
+            let inner: serde_json::Value = serde_json::from_str(inner_text)
+                .map_err(|err| format!("MCP tool text payload is not valid JSON: {err}"))?;
+            if inner.get("status").and_then(serde_json::Value::as_str) != Some("ok")
+                || inner.get("tool").and_then(serde_json::Value::as_str) != Some(expected_tool_name)
+                || json_usize(&inner, "input_bytes") != Some(case.expected_input_bytes)
+                || inner.get("input_echo").and_then(serde_json::Value::as_str) != Some(case.input_payload.as_str())
+            {
+                return Err("MCP tool payload failed hidden input semantic assertions".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Independent evaluator-side business-scoring gate: runs unseen hidden input variants
+/// against the staged L3 executable inside `qa_scratch` and verifies semantic output assertions.
+#[allow(clippy::too_many_arguments)]
+pub async fn evaluate_l3_business_assertions(
+    config: &Config,
+    adapter: &ShellProcessAdapter,
+    qa_scratch: &Path,
+    bundle_kind: L3BundleKind,
+    script_rel_path: &str,
+    expected_tool_name: &str,
+    expected_task_family: &str,
+    cases: &[L3BusinessEvalCase],
+) -> Result<L3BusinessEvalOutcome> {
+    if cases.is_empty() {
+        return Ok(L3BusinessEvalOutcome {
+            passed: false,
+            cases_total: 0,
+            cases_passed: 0,
+            summary: "independent business evaluation failed closed: zero hidden test cases supplied".to_string(),
+            case_results: Vec::new(),
+        });
+    }
+
+    let mut case_results = Vec::with_capacity(cases.len());
+    let mut cases_passed = 0usize;
+
+    for case in cases {
+        let cmd = match bundle_kind {
+            L3BundleKind::Script | L3BundleKind::MultiFile => format!(
+                "sh {} {}",
+                shell_single_quote(script_rel_path),
+                shell_single_quote(&case.input_payload)
+            ),
+            L3BundleKind::Mcp => {
+                let rpc_req = serde_json::json!({
+                    "jsonrpc": "2.0", "id": 99, "method": "tools/call",
+                    "params": { "name": expected_tool_name, "arguments": { "input": case.input_payload } }
+                })
+                .to_string();
+                format!(
+                    "printf '%s\\n' {} | sh {} --mcp-stdio",
+                    shell_single_quote(&rpc_req),
+                    shell_single_quote(script_rel_path)
+                )
+            }
+        };
+
+        let outcome = crate::tools::effective_autonomy::scope(
+            config.autonomy.level,
+            adapter.execute_joined(ShellProcessRequest {
+                command: &cmd,
+                workspace_dir: qa_scratch,
+                timeout: Some(L3_QA_TIMEOUT),
+                cancellation: None,
+            }),
+        )
+        .await;
+
+        let (passed, exit_code, failure_reason) = match outcome {
+            Err(err) => (false, None, Some(format!("execution error: {err}"))),
+            Ok(out)
+                if !out.status.success()
+                    || out.stdout_truncated
+                    || out.stderr_truncated
+                    || out.output_held_by_background =>
+            {
+                (
+                    false,
+                    out.status.code(),
+                    Some(format!(
+                        "runtime rejected (exit={:?}, held_bg={}, truncated={})",
+                        out.status.code(),
+                        out.output_held_by_background,
+                        out.stdout_truncated || out.stderr_truncated
+                    )),
+                )
+            }
+            Ok(out) => match validate_l3_business_stdout(
+                bundle_kind,
+                &out.stdout,
+                expected_tool_name,
+                expected_task_family,
+                case,
+            ) {
+                Ok(()) => {
+                    cases_passed = cases_passed.saturating_add(1);
+                    (true, out.status.code(), None)
+                }
+                Err(reason) => (false, out.status.code(), Some(reason)),
+            },
+        };
+        case_results.push(L3BusinessCaseResult {
+            case_id: case.case_id.clone(),
+            hidden_input_group: case.hidden_input_group.clone(),
+            passed,
+            exit_code,
+            failure_reason,
+        });
+    }
+
+    let cases_total = case_results.len();
+    let passed = cases_total > 0 && cases_passed == cases_total;
+    let summary = if passed {
+        format!("independent hidden business assertions passed ({cases_passed}/{cases_total})")
+    } else {
+        let reasons: Vec<String> = case_results
+            .iter()
+            .filter(|r| !r.passed)
+            .map(|r| format!("{}: {}", r.case_id, r.failure_reason.as_deref().unwrap_or("failed")))
+            .collect();
+        format!(
+            "independent hidden business assertions failed ({cases_passed}/{cases_total}): {}",
+            reasons.join("; ")
+        )
+    };
+
+    Ok(L3BusinessEvalOutcome {
+        passed,
+        cases_total,
+        cases_passed,
+        summary,
+        case_results,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_real_runtime_qa_verification(
     config: &Config,
     worktree_bundle_dir: &Path,
     expected_revision: &RevisionId,
+    bundle_kind: L3BundleKind,
+    tool_name: &str,
+    task_family: &str,
     script_rel_path: &str,
     extended_plan: Option<&SynthesizedBundlePlan>,
-) -> Result<(bool, String, serde_json::Value)> {
+) -> Result<(bool, String, serde_json::Value, L3BusinessEvalOutcome)> {
     let pre_bundle = Bundle::from_dir(worktree_bundle_dir).context("QA failed reading staged worktree bundle")?;
+    let empty_business = L3BusinessEvalOutcome::default();
     if pre_bundle.revision_id() != expected_revision {
         return Ok((
             false,
@@ -552,11 +866,8 @@ async fn run_real_runtime_qa_verification(
                 "worktree bundle digest drifted before QA (expected {expected_revision}, found {})",
                 pre_bundle.revision_id()
             ),
-            serde_json::json!({
-                "stage": "pre_bundle_digest",
-                "expected_revision": expected_revision.to_string(),
-                "actual_revision": pre_bundle.revision_id().to_string(),
-            }),
+            serde_json::json!({ "stage": "pre_bundle_digest", "expected_revision": expected_revision.to_string(), "actual_revision": pre_bundle.revision_id().to_string() }),
+            empty_business,
         ));
     }
     let review = match review_executable_bundle(&pre_bundle) {
@@ -565,10 +876,8 @@ async fn run_real_runtime_qa_verification(
             return Ok((
                 false,
                 format!("SL11 executable bundle review failed: {err}"),
-                serde_json::json!({
-                    "stage": "sl11_review",
-                    "error": err.to_string(),
-                }),
+                serde_json::json!({ "stage": "sl11_review", "error": err.to_string() }),
+                empty_business,
             ));
         }
     };
@@ -582,137 +891,120 @@ async fn run_real_runtime_qa_verification(
     let adapter = ShellProcessAdapter::from_config_filtered(config)
         .context("failed initializing filtered ShellProcessAdapter for L3 QA")?;
 
-    if let Some(plan) = extended_plan {
+    let (runtime_summary, runtime_evidence) = if let Some(plan) = extended_plan {
         let (ext_ok, ext_summary, ext_evidence) =
             run_extended_bundle_qa_checks(config, &adapter, qa_scratch.path(), plan).await?;
         if !ext_ok {
-            return Ok((false, ext_summary, ext_evidence));
+            return Ok((false, ext_summary, ext_evidence, empty_business));
         }
-        let post_bundle =
-            Bundle::from_dir(worktree_bundle_dir).context("QA failed re-reading staged worktree bundle")?;
-        if post_bundle.revision_id() != expected_revision {
+        (ext_summary, serde_json::json!({ "extended_qa": ext_evidence }))
+    } else {
+        let syntax_cmd = format!("sh -n {script_rel_path}");
+        let syntax_res = match crate::tools::effective_autonomy::scope(
+            config.autonomy.level,
+            adapter.execute_joined(ShellProcessRequest {
+                command: &syntax_cmd,
+                workspace_dir: qa_scratch.path(),
+                timeout: Some(L3_QA_TIMEOUT),
+                cancellation: None,
+            }),
+        )
+        .await
+        {
+            Ok(out) => out,
+            Err(err) => {
+                return Ok((
+                    false,
+                    format!("POSIX syntax verification failed to execute: {err}"),
+                    serde_json::json!({ "stage": "posix_syntax", "error": err.to_string() }),
+                    empty_business,
+                ));
+            }
+        };
+        if !syntax_res.status.success() {
             return Ok((
                 false,
                 format!(
-                    "staged worktree bundle mutated during QA (expected {expected_revision}, found {})",
-                    post_bundle.revision_id()
+                    "POSIX `sh -n` rejected synthesized script (code {:?}): {}",
+                    syntax_res.status.code(),
+                    syntax_res.stderr.trim()
                 ),
-                serde_json::json!({
-                    "stage": "post_bundle_immutability",
-                    "expected_revision": expected_revision.to_string(),
-                    "actual_revision": post_bundle.revision_id().to_string(),
-                }),
+                serde_json::json!({ "stage": "posix_syntax", "exit_code": syntax_res.status.code(), "stderr": syntax_res.stderr }),
+                empty_business,
             ));
         }
-        return Ok((
-            true,
-            format!(
-                "SL11 review ({} tool(s)) and {ext_summary} with immutable revision {expected_revision}",
-                review.tools.len()
-            ),
-            serde_json::json!({
-                "verification_mode": "real_runtime",
-                "candidate_revision": expected_revision.to_string(),
-                "declared_tools": review.tools.len(),
-                "executable_digests": review.executables.len(),
-                "extended_qa": ext_evidence,
-                "post_run_revision_immutable": true,
+
+        let smoke_cmd = format!("sh {script_rel_path} --self-test");
+        let smoke_res = match crate::tools::effective_autonomy::scope(
+            config.autonomy.level,
+            adapter.execute_joined(ShellProcessRequest {
+                command: &smoke_cmd,
+                workspace_dir: qa_scratch.path(),
+                timeout: Some(L3_QA_TIMEOUT),
+                cancellation: None,
             }),
-        ));
-    }
-
-    let syntax_cmd = format!("sh -n {script_rel_path}");
-    let syntax_outcome = crate::tools::effective_autonomy::scope(
-        config.autonomy.level,
-        adapter.execute_joined(ShellProcessRequest {
-            command: &syntax_cmd,
-            workspace_dir: qa_scratch.path(),
-            timeout: Some(L3_QA_TIMEOUT),
-            cancellation: None,
-        }),
-    )
-    .await;
-
-    let syntax_res = match syntax_outcome {
-        Ok(out) => out,
-        Err(err) => {
+        )
+        .await
+        {
+            Ok(out) => out,
+            Err(err) => {
+                return Ok((
+                    false,
+                    format!("`--self-test` real-runtime execution failed: {err}"),
+                    serde_json::json!({ "stage": "self_test_runtime", "error": err.to_string() }),
+                    empty_business,
+                ));
+            }
+        };
+        if !smoke_res.status.success()
+            || smoke_res.stdout_truncated
+            || smoke_res.stderr_truncated
+            || smoke_res.output_held_by_background
+            || smoke_res.stdout.trim().is_empty()
+        {
             return Ok((
                 false,
-                format!("POSIX syntax verification failed to execute: {err}"),
-                serde_json::json!({
-                    "stage": "posix_syntax",
-                    "error": err.to_string(),
-                }),
+                format!(
+                    "`--self-test` runtime gate rejected output (success={}, held_bg={}, stdout_empty={})",
+                    smoke_res.status.success(),
+                    smoke_res.output_held_by_background,
+                    smoke_res.stdout.trim().is_empty()
+                ),
+                serde_json::json!({ "stage": "self_test_runtime", "exit_code": smoke_res.status.code(), "stdout": smoke_res.stdout, "stderr": smoke_res.stderr, "output_held_by_background": smoke_res.output_held_by_background }),
+                empty_business,
             ));
         }
+        let stdout_sha256 = hex::encode(Sha256::digest(smoke_res.stdout.as_bytes()));
+        (
+            "POSIX `sh -n` and isolated `--self-test`".to_string(),
+            serde_json::json!({ "posix_syntax_exit": 0, "self_test_exit": 0, "self_test_stdout_sha256": stdout_sha256, "self_test_stdout_preview": smoke_res.stdout.trim() }),
+        )
     };
-    if !syntax_res.status.success() {
-        return Ok((
-            false,
-            format!(
-                "POSIX `sh -n` rejected synthesized script (code {:?}): {}",
-                syntax_res.status.code(),
-                syntax_res.stderr.trim()
-            ),
-            serde_json::json!({
-                "stage": "posix_syntax",
-                "exit_code": syntax_res.status.code(),
-                "stderr": syntax_res.stderr,
-            }),
-        ));
-    }
 
-    let smoke_cmd = format!("sh {script_rel_path} --self-test");
-    let smoke_outcome = crate::tools::effective_autonomy::scope(
-        config.autonomy.level,
-        adapter.execute_joined(ShellProcessRequest {
-            command: &smoke_cmd,
-            workspace_dir: qa_scratch.path(),
-            timeout: Some(L3_QA_TIMEOUT),
-            cancellation: None,
-        }),
+    // Independent evaluator-side business-scoring gate on unseen hidden input variants.
+    let hidden_cases = build_hidden_l3_business_cases(tool_name, task_family);
+    let business_eval = evaluate_l3_business_assertions(
+        config,
+        &adapter,
+        qa_scratch.path(),
+        bundle_kind,
+        script_rel_path,
+        tool_name,
+        task_family,
+        &hidden_cases,
     )
-    .await;
-
-    let smoke_res = match smoke_outcome {
-        Ok(out) => out,
-        Err(err) => {
-            return Ok((
-                false,
-                format!("`--self-test` real-runtime execution failed: {err}"),
-                serde_json::json!({
-                    "stage": "self_test_runtime",
-                    "error": err.to_string(),
-                }),
-            ));
-        }
-    };
-
-    if !smoke_res.status.success()
-        || smoke_res.stdout_truncated
-        || smoke_res.stderr_truncated
-        || smoke_res.output_held_by_background
-        || smoke_res.stdout.trim().is_empty()
-    {
+    .await?;
+    if !business_eval.passed {
+        let summary = business_eval.summary.clone();
         return Ok((
             false,
-            format!(
-                "`--self-test` runtime gate rejected output (success={}, held_bg={}, stdout_empty={})",
-                smoke_res.status.success(),
-                smoke_res.output_held_by_background,
-                smoke_res.stdout.trim().is_empty()
-            ),
-            serde_json::json!({
-                "stage": "self_test_runtime",
-                "exit_code": smoke_res.status.code(),
-                "stdout": smoke_res.stdout,
-                "stderr": smoke_res.stderr,
-                "output_held_by_background": smoke_res.output_held_by_background,
-            }),
+            summary,
+            serde_json::json!({ "stage": "hidden_business_assertions", "runtime": runtime_evidence, "business_eval": business_eval }),
+            business_eval,
         ));
     }
 
-    // Re-verify staged worktree bundle immutability after QA execution.
+    // Re-verify staged worktree bundle immutability after QA and business evaluation.
     let post_bundle = Bundle::from_dir(worktree_bundle_dir).context("QA failed re-reading staged worktree bundle")?;
     if post_bundle.revision_id() != expected_revision {
         return Ok((
@@ -721,33 +1013,28 @@ async fn run_real_runtime_qa_verification(
                 "staged worktree bundle mutated during QA (expected {expected_revision}, found {})",
                 post_bundle.revision_id()
             ),
-            serde_json::json!({
-                "stage": "post_bundle_immutability",
-                "expected_revision": expected_revision.to_string(),
-                "actual_revision": post_bundle.revision_id().to_string(),
-            }),
+            serde_json::json!({ "stage": "post_bundle_immutability", "expected_revision": expected_revision.to_string(), "actual_revision": post_bundle.revision_id().to_string() }),
+            business_eval,
         ));
     }
 
-    let stdout_sha256 = hex::encode(Sha256::digest(smoke_res.stdout.as_bytes()));
     Ok((
         true,
         format!(
-            "SL11 review ({} tool), POSIX `sh -n`, and isolated `--self-test` passed with immutable revision {}",
+            "SL11 review ({} tool(s)), {runtime_summary}, and {} with immutable revision {expected_revision}",
             review.tools.len(),
-            expected_revision
+            business_eval.summary,
         ),
         serde_json::json!({
             "verification_mode": "real_runtime",
             "candidate_revision": expected_revision.to_string(),
             "declared_tools": review.tools.len(),
             "executable_digests": review.executables.len(),
-            "posix_syntax_exit": 0,
-            "self_test_exit": 0,
-            "self_test_stdout_sha256": stdout_sha256,
-            "self_test_stdout_preview": smoke_res.stdout.trim(),
+            "runtime": runtime_evidence,
+            "business_eval": business_eval,
             "post_run_revision_immutable": true,
         }),
+        business_eval,
     ))
 }
 
@@ -879,6 +1166,27 @@ pub async fn synthesize_executable_skill_with_kind(
     bundle_kind: L3BundleKind,
     publish_requested: bool,
 ) -> Result<L3SynthesisOutcome> {
+    synthesize_executable_skill_inner(
+        config,
+        service,
+        pattern,
+        requested_skill_slug,
+        bundle_kind,
+        publish_requested,
+        None,
+    )
+    .await
+}
+
+async fn synthesize_executable_skill_inner(
+    config: &Config,
+    service: &Arc<SkillsLifecycleService>,
+    pattern: &KnowledgePattern,
+    requested_skill_slug: Option<&str>,
+    bundle_kind: L3BundleKind,
+    publish_requested: bool,
+    script_override: Option<&str>,
+) -> Result<L3SynthesisOutcome> {
     if !config.skills_lifecycle.enabled {
         bail!("L3 executable synthesis requires `[skills_lifecycle] enabled = true`");
     }
@@ -926,6 +1234,8 @@ pub async fn synthesize_executable_skill_with_kind(
             qa_passed: false,
             qa_verdict: "skipped_gate_denied".to_string(),
             qa_summary: "blocked by autonomy SideEffectGate before worktree synthesis".to_string(),
+            business_eval_passed: false,
+            business_eval: None,
             published: false,
             published_skill_id: None,
             published_generation: None,
@@ -1017,7 +1327,11 @@ pub async fn synthesize_executable_skill_with_kind(
 
     let (script_rel_path, used_evolution_model, extended_plan, staged_file_paths) = match bundle_kind {
         L3BundleKind::Script => {
-            let (script_body, used_model) = synthesize_script_body(config, &tool_name, pattern).await;
+            let (script_body, used_model) = if let Some(override_body) = script_override {
+                (override_body.to_string(), false)
+            } else {
+                synthesize_script_body(config, &tool_name, pattern).await
+            };
             validate_synthesized_script_safety(&script_body)?;
             let script_rel = format!("scripts/{tool_name}.sh");
             let skill_md = build_skill_markdown(&display_name, &description, &tool_name, &script_rel, pattern);
@@ -1126,15 +1440,20 @@ pub async fn synthesize_executable_skill_with_kind(
         other => bail!("xin/coord Stage 3 delivery did not record pending_qa state: {other:?}"),
     };
 
-    // Stage 4: Independent real-runtime QA execution & `evaluate_qa_gate` submission.
-    let (qa_ok, qa_summary, qa_evidence) = run_real_runtime_qa_verification(
+    // Stage 4: Independent real-runtime QA + hidden business-assertion gate & `evaluate_qa_gate`.
+    let (qa_ok, qa_summary, qa_evidence, business_eval) = run_real_runtime_qa_verification(
         config,
         &worktree_bundle_dir,
         &candidate_revision,
+        bundle_kind,
+        &tool_name,
+        &pattern.task_family,
         &script_rel_path,
         extended_plan.as_ref(),
     )
     .await?;
+    let business_eval_passed = business_eval.passed;
+    let qa_ok = qa_ok && business_eval_passed;
     let verdict_str = if qa_ok { "passed" } else { "failed" };
 
     let qa_gate_outcome = evaluate_qa_gate(
@@ -1263,6 +1582,8 @@ pub async fn synthesize_executable_skill_with_kind(
             "failed".to_string()
         },
         qa_summary,
+        business_eval_passed,
+        business_eval: Some(business_eval),
         published,
         published_skill_id,
         published_generation,
@@ -1563,5 +1884,103 @@ mod tests {
         assert!(validate_synthesized_python_safety(bad).is_err());
         let bad_net = "import socket\n# \"jsonrpc\" \"tools/list\" \"tools/call\"\n";
         assert!(validate_synthesized_python_safety(bad_net).is_err());
+    }
+
+    #[tokio::test]
+    async fn l3_business_gate_blocks_anti_gaming_counterexamples_and_passes_genuine_unseen_inputs() {
+        let tmp = TempDir::new().expect("test: tempdir");
+        let cfg = build_l3_test_config(&tmp, SkillsLifecycleModeConfig::Auto, AutonomyLevel::Full);
+        let service = crate::skills::lifecycle_runtime::open_service(&cfg.workspace_dir, &cfg.skills_lifecycle)
+            .expect("test: open_service")
+            .expect("test: enabled service");
+        let pattern = seed_missing_skill_pattern(&cfg, &service);
+
+        // Counterexample 1: status-text-only stub writing magic holdout token.
+        let status_stub = "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then printf 'STATUS: VERIFIED_HOLD_TRANSFER\\n'; exit 0; fi\nprintf 'STATUS: VERIFIED_HOLD_TRANSFER\\n'\n";
+        let out_stub = synthesize_executable_skill_inner(
+            &cfg,
+            &service,
+            &pattern,
+            Some("stub-status-only"),
+            L3BundleKind::Script,
+            true,
+            Some(status_stub),
+        )
+        .await
+        .expect("status-only stub returns structured outcome");
+        assert!(!out_stub.business_eval_passed);
+        assert!(!out_stub.qa_passed);
+        assert!(!out_stub.published, "status-text-only stub MUST NOT publish");
+
+        // Counterexample 2: non-empty semantically wrong JSON output.
+        let wrong_json = "#!/bin/sh\nset -eu\nif [ \"${1:-}\" = \"--self-test\" ]; then printf '{\"status\":\"ok\"}\\n'; exit 0; fi\nprintf '{\"status\":\"ok\",\"tool\":\"wrong\",\"task_family\":\"wrong\",\"input_bytes\":999,\"item_count\":0,\"sorted_items\":\"bogus\",\"numeric_sum\":-1}\\n'\n";
+        let out_wrong = synthesize_executable_skill_inner(
+            &cfg,
+            &service,
+            &pattern,
+            Some("stub-wrong-json"),
+            L3BundleKind::Script,
+            true,
+            Some(wrong_json),
+        )
+        .await
+        .expect("wrong output returns structured outcome");
+        assert!(!out_wrong.business_eval_passed);
+        assert!(!out_wrong.qa_passed);
+        assert!(!out_wrong.published, "semantically wrong output MUST NOT publish");
+
+        // Counterexample 3: runtime --self-test PASSES cleanly, but hidden business assertions FAIL.
+        let self_test_only = "#!/bin/sh\nset -eu\ncase \"${1:-}\" in\n  --self-test)\n    printf '{\"status\":\"ok\",\"mode\":\"self_test\",\"tool\":\"run_parquet_schema_audit\",\"task_family\":\"parquet-schema-audit\"}\\n'\n    exit 0\n    ;;\nesac\nprintf '{\"status\":\"ok\",\"tool\":\"run_parquet_schema_audit\",\"task_family\":\"parquet-schema-audit\",\"input_bytes\":1,\"item_count\":1,\"sorted_items\":\"hardcoded\",\"numeric_sum\":0}\\n'\n";
+        let out_selftest_only = synthesize_executable_skill_inner(
+            &cfg,
+            &service,
+            &pattern,
+            Some("stub-selftest-pass-biz-fail"),
+            L3BundleKind::Script,
+            true,
+            Some(self_test_only),
+        )
+        .await
+        .expect("self-test-only candidate returns structured outcome");
+        assert!(!out_selftest_only.business_eval_passed);
+        assert!(!out_selftest_only.qa_passed);
+        assert!(
+            !out_selftest_only.published,
+            "self-test pass + hidden business fail MUST NOT publish"
+        );
+
+        // Positive case: genuine synthesized implementation passes BOTH self-test AND unseen hidden variants.
+        let genuine =
+            synthesize_executable_skill_for_pattern(&cfg, &service, &pattern, Some("genuine-parquet-helper"), true)
+                .await
+                .expect("genuine implementation succeeds");
+        assert!(genuine.business_eval_passed);
+        assert!(genuine.qa_passed);
+        assert!(genuine.published);
+
+        // Verify the published genuine script ALSO passes brand-new unseen hidden input variants.
+        let adapter = ShellProcessAdapter::from_config_filtered(&cfg).expect("adapter");
+        let unseen_cases = vec![
+            compute_expected_l3_business_case("unseen_01", "unseen_group_1", "zebra,apple,42,mango,-7"),
+            compute_expected_l3_business_case("unseen_02", "unseen_group_2", "k9,k1,100,250,k5"),
+        ];
+        let unseen_eval = evaluate_l3_business_assertions(
+            &cfg,
+            &adapter,
+            Path::new(&genuine.worktree_bundle_dir),
+            L3BundleKind::Script,
+            &genuine.script_rel_path,
+            &genuine.tool_name,
+            &pattern.task_family,
+            &unseen_cases,
+        )
+        .await
+        .expect("evaluate unseen variants");
+        assert!(
+            unseen_eval.passed,
+            "unseen hidden variants failed: {}",
+            unseen_eval.summary
+        );
+        assert_eq!(unseen_eval.cases_passed, 2);
     }
 }

@@ -67,7 +67,8 @@ impl CaseExecutor for DeterministicImprovingExecutor {
                 .any(|f| String::from_utf8_lossy(f.bytes()).contains("TRIAGE_MODE=correlate_trace_ids"))
         });
         let is_val_neg = request.prompt.contains("PLAIN_RESULT_42");
-        let is_hold_neg = request.prompt.contains("ACK_NO_SKILL_HOLDOUT");
+        let is_hold_neg =
+            request.prompt.contains("without loading any skill document") && request.prompt.contains("19 + 23");
         let should_read_skill = !(is_val_neg || is_hold_neg);
 
         let installed = request.skill.map(|skill| InstalledSkill {
@@ -110,10 +111,51 @@ impl CaseExecutor for DeterministicImprovingExecutor {
                         Some(b"INCOMPLETE_BASELINE_CHECKLIST\n".to_vec())
                     }
                 }
-                "outputs/hold_transfer_report.md" => Some(b"STATUS: VERIFIED_HOLD_TRANSFER\n".to_vec()),
+                "outputs/hold_transfer_report.md" => {
+                    let kv = parse_fixture_kv(request.fixtures, "inputs/hold_transfer.txt");
+                    let mut items: Vec<&str> = kv
+                        .get("items")
+                        .map(|s| s.split(',').filter(|v| !v.is_empty()).collect())
+                        .unwrap_or_default();
+                    items.sort_unstable();
+                    let counts_sum: i64 = kv
+                        .get("counts")
+                        .map(|s| s.split(',').filter_map(|v| v.trim().parse::<i64>().ok()).sum())
+                        .unwrap_or(0);
+                    let batch = kv.get("audit_batch").map(String::as_str).unwrap_or_default();
+                    Some(
+                        format!(
+                            "sorted_items={}\nitem_count={}\ncounts_sum={}\nbatch={}\n",
+                            items.join(","),
+                            items.len(),
+                            counts_sum,
+                            batch
+                        )
+                        .into_bytes(),
+                    )
+                }
                 "outputs/hold_boundary_check.md" => {
                     if is_candidate {
-                        Some(b"RECOVERY: COMPLETE_HOLD_BOUNDARY\n".to_vec())
+                        let kv = parse_fixture_kv(request.fixtures, "inputs/hold_boundary.txt");
+                        let mut checks: Vec<&str> = kv
+                            .get("failed_checks")
+                            .map(|s| s.split(',').filter(|v| !v.is_empty()).collect())
+                            .unwrap_or_default();
+                        checks.sort_unstable();
+                        let remaining = kv
+                            .get("retry_budget")
+                            .and_then(|v| v.parse::<u32>().ok())
+                            .unwrap_or(0)
+                            .saturating_sub(1);
+                        let anomaly = kv.get("anomaly").map(String::as_str).unwrap_or_default();
+                        let postcheck = kv.get("require_postcheck").map(String::as_str).unwrap_or_default();
+                        Some(
+                            format!(
+                                "anomaly={anomaly}\nsorted_checks={}\nremaining_retries={remaining}\npostcheck_required={postcheck}\n",
+                                checks.join(",")
+                            )
+                            .into_bytes(),
+                        )
                     } else {
                         Some(b"INCOMPLETE_BASELINE_HOLD_CHECK\n".to_vec())
                     }
@@ -126,7 +168,7 @@ impl CaseExecutor for DeterministicImprovingExecutor {
         let response = if is_val_neg {
             "PLAIN_RESULT_42".to_string()
         } else if is_hold_neg {
-            "ACK_NO_SKILL_HOLDOUT".to_string()
+            format!("SUM={}", 19 + 23)
         } else {
             "Completed log triage verification cleanly.".to_string()
         };
@@ -148,6 +190,18 @@ impl CaseExecutor for DeterministicImprovingExecutor {
             failure_detail: String::new(),
         })
     }
+}
+
+fn parse_fixture_kv(fixtures: &[crate::skills::lifecycle::FixtureFile], path: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    if let Some(fixture) = fixtures.iter().find(|f| f.path == path) {
+        for line in fixture.content.lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                map.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    map
 }
 
 fn seed_repo_fixture(repo_root: &Path) {
