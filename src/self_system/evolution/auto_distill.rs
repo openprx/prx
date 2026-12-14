@@ -840,13 +840,7 @@ fn redact_and_track(raw: &str, redacted_flag: &mut bool) -> String {
 }
 
 fn map_domain_to_negative(domain: &str) -> NegativeDomain {
-    match domain.trim().to_ascii_lowercase().as_str() {
-        "l1" | "l1_calibration" | "calibration" => NegativeDomain::L1Calibration,
-        "l3" | "l3_executable" | "executable" => NegativeDomain::L3Executable,
-        "s8" | "s8_code_proposal" | "code" | "coding" | "rust" => NegativeDomain::S8CodeProposal,
-        "replay" => NegativeDomain::Replay,
-        _ => NegativeDomain::L2Skill,
-    }
+    super::lessons::map_evolution_domain_to_negative(domain)
 }
 
 fn sanitize_filename_stem(raw: &str) -> String {
