@@ -519,7 +519,10 @@ mod tests {
         assert_eq!(trace.response.text.as_deref(), Some("fresh text"));
         assert_eq!(trace.response.reasoning_content.as_deref(), Some("fresh thinking"));
         assert_eq!(trace.response.tool_calls.len(), 1);
-        assert_eq!(trace.response.tool_calls[0].id, "call_fresh");
+        assert_eq!(
+            trace.response.tool_calls.first().map(|call| call.id.as_str()),
+            Some("call_fresh")
+        );
     }
 
     #[tokio::test]
