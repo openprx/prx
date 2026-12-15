@@ -856,13 +856,54 @@ pub fn retry_step(config: &Config, step_id: &str) -> Result<XinStepRetry> {
     })
 }
 
+/// Schema tag identifying a typed research execution step inside Xin.
+pub const RESEARCH_RUN_STEP_SCHEMA_V1: &str = "research.run.v1";
+
+/// Return `true` when `payload` is a JSON envelope declaring `schema == "research.run.v1"`.
+#[must_use]
+pub(crate) fn is_research_run_payload(payload: &str) -> bool {
+    let trimmed = payload.trim();
+    if !trimmed.starts_with('{') {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(trimmed)
+        .ok()
+        .and_then(|val| val.get("schema").and_then(serde_json::Value::as_str).map(str::to_owned))
+        .is_some_and(|schema| schema == RESEARCH_RUN_STEP_SCHEMA_V1)
+}
+
+/// Verify that a Xin step status is admissible as a completed research step (explicitly rejecting `skipped`).
+pub(crate) fn verify_step_admissible_for_research(step: &XinStep) -> Result<()> {
+    if step.status == StepStatus::Skipped {
+        anyhow::bail!(
+            "SKIPPED_NOT_ADMISSIBLE: research step `{}` was skipped and cannot satisfy required receipts",
+            step.id
+        );
+    }
+    if step.status != StepStatus::Completed {
+        anyhow::bail!(
+            "RECEIPT_INCOMPLETE: research step `{}` has status `{}` (expected `completed`)",
+            step.id,
+            step.status.as_str()
+        );
+    }
+    Ok(())
+}
+
 /// Skip a step: its dependents treat it as satisfied. A held lease is
 /// revoked. Skipping a step that is already completed or skipped changes
-/// nothing.
+/// nothing. Research steps (`research.run.v1`) are refused because scheduler
+/// `skipped` can never substitute for a required research receipt.
 pub(crate) fn skip_step(config: &Config, step_id: &str) -> Result<XinStep> {
     with_immediate_connection(config, |conn| {
         let now = authoritative_now(conn)?;
         let step = load_step(conn, step_id)?;
+        if is_research_run_payload(&step.payload) {
+            anyhow::bail!(
+                "SKIPPED_NOT_ADMISSIBLE: research.run.v1 step `{}` cannot be marked skipped",
+                step.id
+            );
+        }
         if matches!(step.status, StepStatus::Completed | StepStatus::Skipped) {
             return Ok(step);
         }

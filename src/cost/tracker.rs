@@ -154,7 +154,6 @@ fn legacy_cost_ledger_present(_workspace: &Path) -> Result<bool> {
 /// ledger snapshot. The caller must recheck before a priced execution because
 /// another process may append after this snapshot. An unsafe, malformed or
 /// oversized ledger is an error, never treated as an empty one.
-#[cfg(test)]
 pub(crate) fn remaining_micro_usd_read_only(config: &CostConfig, workspace_dir: &Path) -> Result<u64> {
     remaining_micro_usd_read_only_inner(config, workspace_dir, None)
 }

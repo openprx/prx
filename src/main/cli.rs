@@ -45,6 +45,7 @@ const fn cli_tracing_command(command: &Commands) -> cli_tracing::CliCommand {
         Commands::Tasks { .. } => cli_tracing::CliCommand::Tasks,
         Commands::Memory { .. } => cli_tracing::CliCommand::Memory,
         Commands::Evolution { .. } => cli_tracing::CliCommand::Evolution,
+        Commands::Research { .. } => cli_tracing::CliCommand::Research,
         #[cfg(feature = "wasm-plugins")]
         Commands::Plugin { .. } => cli_tracing::CliCommand::Plugin,
         Commands::Cost { .. } => cli_tracing::CliCommand::Cost,
@@ -693,6 +694,12 @@ Examples:
         evolution_command: EvolutionCommands,
     },
 
+    /// Scientific research planning, preregistration, bounded execution, review, reproduction, and reporting
+    Research {
+        #[command(subcommand)]
+        command: openprx::research::cli::ResearchCommands,
+    },
+
     /// Inspect, authorize, and reload trusted WASM plugin artifacts.
     #[cfg(feature = "wasm-plugins")]
     Plugin {
@@ -1276,6 +1283,7 @@ const fn read_only_management_command(command: &Commands) -> bool {
                 }
         ),
         Commands::Routes { routes_command } => matches!(routes_command, RoutesCommands::List { .. }),
+        Commands::Research { .. } => true,
         Commands::Models { model_command } => {
             matches!(
                 model_command,

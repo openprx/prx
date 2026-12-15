@@ -86,6 +86,7 @@ pub fn normalized_task_digest(text: &str) -> String {
 
 /// Process exit posture captured by a `tv-evidence-v1` verification run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TvEvidenceExit {
     pub code: i32,
     pub timed_out: bool,
@@ -95,6 +96,7 @@ pub struct TvEvidenceExit {
 
 /// Wall-clock and memory metrics captured by a `tv-evidence-v1` verification run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TvEvidenceMetrics {
     pub wall_ms: f64,
     pub peak_rss_mib: f64,
@@ -102,6 +104,7 @@ pub struct TvEvidenceMetrics {
 
 /// Attributed runtime or kernel/cgroup resource event observed during verification.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TvResourceEvent {
     pub kind: String,
     pub source: String,
@@ -135,6 +138,7 @@ pub enum TvEvidenceOutcome {
 
 /// Integrity and outcome attestation bundled inside `tv-evidence-v1`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TvEvidenceAttestation {
     pub outcome: TvEvidenceOutcome,
     pub suite_intact: bool,
@@ -143,6 +147,7 @@ pub struct TvEvidenceAttestation {
 
 /// Tensvode `tv-evidence-v1` verification evidence contract.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TvEvidenceV1 {
     pub schema_version: String,
     pub run_id: String,
@@ -211,6 +216,7 @@ pub fn validate_tv_evidence_v1(evidence: &TvEvidenceV1) -> Result<()> {
 
 /// Tensvode `tv-reward-v1` deterministic reward truth record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TvRewardV1 {
     pub schema_version: String,
     pub evidence_id: String,
@@ -375,6 +381,7 @@ impl TvSplitKind {
 
 /// Tensvode `tv-split-registry-v1` entry binding a task/group/digest to a single immutable split.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TvSplitRegistryEntryV1 {
     pub schema_version: String,
     pub split_group_id: String,
@@ -461,6 +468,50 @@ pub fn validate_split_registry_entries(entries: &[TvSplitRegistryEntryV1]) -> Re
         }
     }
 
+    Ok(())
+}
+
+/// Strictly parse and validate a `tv-evidence-v1` JSON object, rejecting duplicate keys,
+/// unknown fields, missing `snapshot_id`, invalid schema versions, and malformed digests (B03).
+pub fn parse_tv_evidence_v1_strict(raw_json: &str) -> Result<TvEvidenceV1> {
+    verify_no_duplicate_json_keys(raw_json)?;
+    let evidence: TvEvidenceV1 =
+        serde_json::from_str(raw_json).context("failed strict tv-evidence-v1 deserialization")?;
+    validate_tv_evidence_v1(&evidence)?;
+    Ok(evidence)
+}
+
+/// Enforce full-coverage split registry admission (B07): reject any unregistered `root_task`,
+/// `split_group_id`, or `normalized_digest`, as well as any split mismatch.
+pub fn verify_split_registry_coverage(
+    entries: &[TvSplitRegistryEntryV1],
+    root_task: &str,
+    split_group_id: &str,
+    expected_split: TvSplitKind,
+) -> Result<()> {
+    validate_split_registry_entries(entries)?;
+    let norm_root = root_task.trim().to_ascii_lowercase();
+    let norm_group = split_group_id.trim().to_ascii_lowercase();
+    let norm_digest = normalized_task_digest(root_task);
+    let mut matched = false;
+    for entry in entries {
+        let same_root = entry.root_task.trim().to_ascii_lowercase() == norm_root;
+        let same_group = entry.split_group_id.trim().to_ascii_lowercase() == norm_group;
+        let same_digest = entry.normalized_digest == norm_digest;
+        if (same_root || same_group || same_digest) && entry.split != expected_split {
+            bail!(
+                "split registry conflict: task `{root_task}` / group `{split_group_id}` registered as `{}` instead of `{}`",
+                entry.split.as_str(),
+                expected_split.as_str()
+            );
+        }
+        if same_root && same_group && same_digest && entry.split == expected_split {
+            matched = true;
+        }
+    }
+    if !matched {
+        bail!("unregistered task `{root_task}` / group `{split_group_id}` rejected by full-coverage split registry");
+    }
     Ok(())
 }
 

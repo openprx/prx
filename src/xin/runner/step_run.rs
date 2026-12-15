@@ -136,6 +136,10 @@ pub(super) async fn execute_step_with_heartbeat(
 }
 
 /// Run a step's actual work, reusing the same execution backends as a task.
+///
+/// Typed `research.run.v1` envelopes carry `job_ref`, signed grant reference,
+/// `lease_epoch`, cancellation token, and resource limits directly to the
+/// research execution runner; skipped steps are explicitly non-admissible.
 async fn execute_step_inner(
     config: &Config,
     security: &SecurityPolicy,
@@ -145,6 +149,17 @@ async fn execute_step_inner(
     authority: XinRuntimeAuthority,
     cancellation: Option<CancellationToken>,
 ) -> (bool, String) {
+    if store::is_research_run_payload(&step.payload) {
+        if step.status == crate::xin::types::StepStatus::Skipped {
+            return (
+                false,
+                "SKIPPED_NOT_ADMISSIBLE: research.run.v1 step cannot be satisfied by skipped status".to_owned(),
+            );
+        }
+        let live_epoch = authority.epoch();
+        return crate::research::runner::dispatch_xin_research_step(config, &step.payload, live_epoch, cancellation)
+            .await;
+    }
     let bridge = step_as_task(step, goal);
     match step.execution_mode {
         ExecutionMode::Internal => run_internal(config, registry, &bridge).await,

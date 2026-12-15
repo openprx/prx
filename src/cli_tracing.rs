@@ -23,6 +23,7 @@ pub enum CliCommand {
     Tasks,
     Memory,
     Evolution,
+    Research,
     Plugin,
     Cost,
     Fitness,
@@ -88,7 +89,7 @@ impl CliCommand {
 mod tests {
     use super::{CliCommand, CliTracingDefaults};
 
-    fn all_commands() -> [CliCommand; 35] {
+    fn all_commands() -> [CliCommand; 36] {
         [
             CliCommand::Init,
             CliCommand::Go,
@@ -104,6 +105,7 @@ mod tests {
             CliCommand::Tasks,
             CliCommand::Memory,
             CliCommand::Evolution,
+            CliCommand::Research,
             CliCommand::Plugin,
             CliCommand::Cost,
             CliCommand::Fitness,
@@ -145,6 +147,7 @@ mod tests {
             | CliCommand::Tasks
             | CliCommand::Memory
             | CliCommand::Evolution
+            | CliCommand::Research
             | CliCommand::Plugin
             | CliCommand::Cost
             | CliCommand::Fitness

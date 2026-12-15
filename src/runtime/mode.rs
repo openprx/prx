@@ -612,6 +612,12 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
             evolution_command,
         } => evolution_cli::handle_command(evolution_command, json, &config).await,
 
+        Commands::Research { command } => {
+            let rendered = openprx::research::cli::handle_command(command, &config).await?;
+            println!("{rendered}");
+            Ok(())
+        }
+
         Commands::Causal { .. } => {
             println!("{}", openprx::decision_engine_cli::CAUSAL_DEPRECATION);
             Ok(())

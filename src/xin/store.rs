@@ -56,8 +56,9 @@ pub(crate) use graph::blocked_step_ids;
 pub(crate) use origin_work::{OriginWork, OriginWorkKind, origin_work};
 pub(crate) use step_runs::{list_goal_step_runs, list_step_runs, step_session_key};
 pub(crate) use steps::{
-    XinStepLease, claim_step_with_lease, complete_step_with_lease, fail_step_with_lease, mark_step_running_with_lease,
-    renew_step_lease_generation, save_step_checkpoint_with_lease,
+    RESEARCH_RUN_STEP_SCHEMA_V1, XinStepLease, claim_step_with_lease, complete_step_with_lease, fail_step_with_lease,
+    is_research_run_payload, mark_step_running_with_lease, renew_step_lease_generation,
+    save_step_checkpoint_with_lease, verify_step_admissible_for_research,
 };
 pub use steps::{
     add_step, add_step_with_creator_stamp, get_step, list_steps, mark_steps_stale, ready_steps, retry_step,

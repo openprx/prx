@@ -26,7 +26,8 @@ use crate::security::redaction::{REDACTED, is_credential_key, redact_secrets};
 
 use super::tv_contracts::{
     SCHEMA_SPLIT_REGISTRY_V1, TvSplitKind, TvSplitRegistryEntryV1, normalized_task_digest,
-    validate_split_registry_entries, verify_no_duplicate_json_keys, write_canonical_jsonl_atomic,
+    validate_split_registry_entries, verify_no_duplicate_json_keys, verify_split_registry_coverage,
+    write_canonical_jsonl_atomic,
 };
 
 /// Exact schema version required by Tensvode `tv-train ingest` (`prx-trajectory-v1`).
@@ -71,6 +72,8 @@ pub struct PrxTrajectorySample {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrxTrajectoryManifest {
     pub schema_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     pub split: String,
     pub dataset_sha256: String,
     pub sample_count: usize,
@@ -143,6 +146,16 @@ pub struct J2ExportOptions {
     /// Known evaluation `normalized_task_digest` values (64-char hex) that must never leak into
     /// training exports.
     pub forbidden_eval_normalized_digests: BTreeSet<String>,
+    /// Optional run identifier isolating exported artifacts under `<output_dir>/<run_id>/` (B06).
+    pub run_id: Option<String>,
+    /// Optional full-coverage split registry; when set, every exported sample must match a
+    /// registered `train` entry and unregistered roots/groups are rejected (B07).
+    pub required_split_registry: Option<Vec<TvSplitRegistryEntryV1>>,
+    /// Sealed leakage sentinels; any candidate containing a sentinel is quarantined before write (B10).
+    pub sealed_leak_sentinels: BTreeSet<String>,
+    /// When `true`, keeps multiple sibling rollouts sharing `(repo_id, task_family, group_id, time_bucket)`
+    /// as long as their `sample_id` is distinct (B04 / R02).
+    pub allow_same_group_rollouts: bool,
 }
 
 impl Default for J2ExportOptions {
@@ -156,6 +169,10 @@ impl Default for J2ExportOptions {
             emit_split_registry: false,
             forbidden_eval_root_tasks: BTreeSet::new(),
             forbidden_eval_normalized_digests: BTreeSet::new(),
+            run_id: None,
+            required_split_registry: None,
+            sealed_leak_sentinels: BTreeSet::new(),
+            allow_same_group_rollouts: false,
         }
     }
 }
@@ -217,6 +234,27 @@ pub fn export_j2_trajectories(
         );
     }
 
+    let effective_output_dir = if let Some(ref raw_run_id) = options.run_id {
+        let trimmed = raw_run_id.trim();
+        if trimmed.is_empty()
+            || trimmed == "."
+            || trimmed == ".."
+            || trimmed.contains('/')
+            || trimmed.contains('\\')
+            || trimmed.contains('\0')
+        {
+            bail!("invalid J2 export run_id `{raw_run_id}`");
+        }
+        output_dir.join(trimmed)
+    } else {
+        output_dir.to_path_buf()
+    };
+
+    if let Some(ref registry) = options.required_split_registry {
+        validate_split_registry_entries(registry)
+            .context("required_split_registry failed tv-split-registry-v1 validation")?;
+    }
+
     // Pass 1: collect every `group_id`, `root_task`, and `normalized_task_digest` that ever
     // appears in a restricted eval/blind/holdout/validation/sealed_test split so cross-split
     // leakage is impossible regardless of candidate order.
@@ -250,7 +288,7 @@ pub fn export_j2_trajectories(
     for candidate in candidates {
         let split = candidate.split.trim().to_ascii_lowercase();
         let group = candidate.group_id.trim();
-        if is_restricted_eval_split(&split, options.strict_v2_1_splits) {
+        if is_restricted_eval_split(&split) {
             if !group.is_empty() {
                 forbidden_eval_groups.insert(group.to_owned());
                 forbidden_eval_groups_lower.insert(group.to_ascii_lowercase());
@@ -258,6 +296,23 @@ pub fn export_j2_trajectories(
             if let Some(root_task) = candidate.root_task.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 forbidden_eval_root_tasks.insert(root_task.to_ascii_lowercase());
                 forbidden_eval_normalized_digests.insert(normalized_task_digest(root_task));
+            }
+        }
+    }
+
+    if let Some(ref registry) = options.required_split_registry {
+        for entry in registry {
+            if entry.split != TvSplitKind::Train {
+                let g = entry.split_group_id.trim();
+                if !g.is_empty() {
+                    forbidden_eval_groups.insert(g.to_owned());
+                    forbidden_eval_groups_lower.insert(g.to_ascii_lowercase());
+                }
+                let rt = entry.root_task.trim();
+                if !rt.is_empty() {
+                    forbidden_eval_root_tasks.insert(rt.to_ascii_lowercase());
+                }
+                forbidden_eval_normalized_digests.insert(entry.normalized_digest.clone());
             }
         }
     }
@@ -292,8 +347,8 @@ pub fn export_j2_trajectories(
         let issue_sid = (!raw_sample_id.is_empty()).then(|| raw_sample_id.to_owned());
         let issue_gid = (!raw_group_id.is_empty()).then(|| raw_group_id.to_owned());
 
-        // 1. Strict blind/eval/holdout/validation/sealed_test quarantine.
-        if is_restricted_eval_split(&split, options.strict_v2_1_splits) {
+        // 1. Strict blind/eval/holdout/validation/sealed_test quarantine (B05: before writing).
+        if is_restricted_eval_split(&split) {
             rejected_blind_or_leak = rejected_blind_or_leak.saturating_add(1);
             issues.push(J2ExportIssue {
                 sample_id: issue_sid,
@@ -371,6 +426,20 @@ pub fn export_j2_trajectories(
                     sample_id: issue_sid,
                     group_id: issue_gid,
                     reason: "cross_split_task_leakage".to_owned(),
+                });
+                continue;
+            }
+        }
+
+        // 2b. Full-coverage split registry verification (B07).
+        if let Some(ref registry) = options.required_split_registry {
+            let root_for_registry = raw_root_task.unwrap_or(raw_sample_id);
+            if verify_split_registry_coverage(registry, root_for_registry, raw_group_id, TvSplitKind::Train).is_err() {
+                rejected_blind_or_leak = rejected_blind_or_leak.saturating_add(1);
+                issues.push(J2ExportIssue {
+                    sample_id: issue_sid,
+                    group_id: issue_gid,
+                    reason: "unregistered_or_mismatched_split_registry".to_owned(),
                 });
                 continue;
             }
@@ -498,7 +567,7 @@ pub fn export_j2_trajectories(
             });
             continue;
         }
-        if seen_bucket_keys.contains(&bucket_key) {
+        if !options.allow_same_group_rollouts && seen_bucket_keys.contains(&bucket_key) {
             deduplicated = deduplicated.saturating_add(1);
             issues.push(J2ExportIssue {
                 sample_id: Some(sample_id),
@@ -517,8 +586,21 @@ pub fn export_j2_trajectories(
             messages: redacted_messages,
         };
 
-        // 9. Final zero-secret-leak verification on serialized JSONL line.
+        // 9. Final zero-secret-leak & zero-sealed-sentinel verification on serialized JSONL line.
         let serialized_check = serde_json::to_string(&sample).context("failed serializing J2 trajectory sample")?;
+        if options
+            .sealed_leak_sentinels
+            .iter()
+            .any(|marker| !marker.is_empty() && serialized_check.contains(marker.as_str()))
+        {
+            rejected_blind_or_leak = rejected_blind_or_leak.saturating_add(1);
+            issues.push(J2ExportIssue {
+                sample_id: Some(sample_id),
+                group_id: Some(group_id),
+                reason: "sealed_leakage_sentinel_detected".to_owned(),
+            });
+            continue;
+        }
         if redact_secrets(&serialized_check) != serialized_check {
             rejected_invalid = rejected_invalid.saturating_add(1);
             issues.push(J2ExportIssue {
@@ -576,14 +658,14 @@ pub fn export_j2_trajectories(
     }
     let dataset_sha256 = sha256_hex_lower(&jsonl_bytes);
 
-    ensure_private_dir(output_dir)?;
-    let jsonl_path = output_dir.join("dataset.jsonl");
-    let manifest_path = output_dir.join("manifest.json");
+    ensure_private_dir(&effective_output_dir)?;
+    let jsonl_path = effective_output_dir.join("dataset.jsonl");
+    let manifest_path = effective_output_dir.join("manifest.json");
 
     write_private_atomic_exact(&jsonl_path, &jsonl_bytes)?;
 
     let diagnostics_path = if options.emit_diagnostics_pool {
-        let diag_path = output_dir.join("diagnostics.jsonl");
+        let diag_path = effective_output_dir.join("diagnostics.jsonl");
         let _ = write_canonical_jsonl_atomic(&diag_path, &diagnostic_samples)?;
         Some(diag_path)
     } else {
@@ -591,7 +673,7 @@ pub fn export_j2_trajectories(
     };
 
     let split_registry_path = if options.emit_split_registry {
-        let reg_path = output_dir.join("split_registry.jsonl");
+        let reg_path = effective_output_dir.join("split_registry.jsonl");
         let _ = write_canonical_jsonl_atomic(&reg_path, &split_registry_entries)?;
         Some(reg_path)
     } else {
@@ -600,6 +682,7 @@ pub fn export_j2_trajectories(
 
     let manifest = PrxTrajectoryManifest {
         schema_version: PRX_TRAJECTORY_SCHEMA_V1.to_owned(),
+        run_id: options.run_id.as_deref().map(|s| s.trim().to_owned()),
         split: target_split.clone(),
         dataset_sha256: dataset_sha256.clone(),
         sample_count: exported_sample_ids.len(),
@@ -847,9 +930,11 @@ fn is_training_split(split: &str) -> bool {
     matches!(split, "dev" | "train")
 }
 
-fn is_restricted_eval_split(split: &str, strict_v2_1: bool) -> bool {
-    matches!(split, "blind" | "eval" | "holdout" | "test" | "val")
-        || (strict_v2_1 && matches!(split, "validation" | "sealed_test"))
+fn is_restricted_eval_split(split: &str) -> bool {
+    matches!(
+        split,
+        "blind" | "eval" | "holdout" | "test" | "val" | "validation" | "sealed_test"
+    )
 }
 
 fn redact_and_track(raw: &str, redacted_any: &mut bool) -> String {

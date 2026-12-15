@@ -689,6 +689,216 @@ pub async fn probe_tensvode_j1(
     }
 }
 
+/// Caller-pinned per-request Tensvode identity contract (B2.05).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TensvodeRequestBinding {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
+    pub chat_template: String,
+    pub tokenizer_sha256: String,
+    pub semantic_digest: String,
+    pub plan_digest: String,
+    pub weight_digest: String,
+    pub actual_backend: String,
+    pub snapshot_id: String,
+    pub generation: u64,
+}
+
+/// Observed per-request Tensvode execution binding reported by `tv` / `tv-train` or HTTP response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TensvodeObservedBinding {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
+    pub chat_template: String,
+    pub tokenizer_sha256: String,
+    pub semantic_digest: String,
+    pub plan_digest: String,
+    pub weight_digest: String,
+    pub actual_backend: String,
+    pub snapshot_id: String,
+    pub generation: u64,
+}
+
+/// Verified per-request binding receipt proving zero silent model, digest, backend, or generation drift.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TensvodeBindingReceipt {
+    pub j1_run_id: String,
+    pub endpoint: String,
+    pub model: String,
+    pub adapter: Option<String>,
+    pub chat_template: String,
+    pub tokenizer_sha256: String,
+    pub semantic_digest: String,
+    pub plan_digest: String,
+    pub weight_digest: String,
+    pub actual_backend: String,
+    pub snapshot_id: String,
+    pub generation: u64,
+    pub verified_at: String,
+}
+
+/// Verify per-request Tensvode binding against both the expected study contract and a live
+/// `FormalEval` [`TensvodeJ1Receipt`]. Fails closed on any mismatch, demo/Tier0 model,
+/// silent backend fallback, or generation/snapshot drift.
+pub fn verify_tensvode_request_binding(
+    expected: &TensvodeRequestBinding,
+    observed: &TensvodeObservedBinding,
+    j1_receipt: &TensvodeJ1Receipt,
+) -> anyhow::Result<TensvodeBindingReceipt> {
+    if j1_receipt.probe_kind != TensvodeProbeKind::FormalEval || !j1_receipt.formal_scoring_allowed {
+        anyhow::bail!(
+            "BINDING_MISMATCH: formal_scoring_allowed is false (probe_kind={:?}, reasons={:?})",
+            j1_receipt.probe_kind,
+            j1_receipt.failure_reasons
+        );
+    }
+    let Some(j1_obs) = j1_receipt.observed.as_ref() else {
+        anyhow::bail!("BINDING_MISMATCH: J1 receipt is missing observed model identity");
+    };
+    if j1_obs.is_demo_model
+        || is_demo_or_tier0_identity(&observed.model, Some(&observed.actual_backend), None)
+        || is_demo_or_tier0_identity(&expected.model, Some(&expected.actual_backend), None)
+    {
+        anyhow::bail!("BINDING_MISMATCH: demo or tier0 model/backend is forbidden for formal research runs");
+    }
+
+    let mut mismatches = Vec::new();
+    let check_eq = |field: &str, exp: &str, obs: &str, out: &mut Vec<String>| {
+        if exp.trim().is_empty() || exp.trim() != obs.trim() {
+            out.push(format!(
+                "{field}: expected `{}` != observed `{}`",
+                exp.trim(),
+                obs.trim()
+            ));
+        }
+    };
+    let check_sha = |field: &str, exp: &str, obs: &str, out: &mut Vec<String>| {
+        let e = normalize_sha256(exp);
+        let o = normalize_sha256(obs);
+        if e.len() != 64 || !e.bytes().all(|b| b.is_ascii_hexdigit()) {
+            out.push(format!("{field}: invalid 64-char sha256 digest `{e}`"));
+        } else if e != o {
+            out.push(format!("{field}: expected `{e}` != observed `{o}`"));
+        }
+    };
+
+    check_eq("model", &expected.model, &observed.model, &mut mismatches);
+    check_eq("j1.model_id", &expected.model, &j1_obs.model_id, &mut mismatches);
+    if expected.adapter != observed.adapter {
+        mismatches.push(format!(
+            "adapter: expected `{:?}` != observed `{:?}`",
+            expected.adapter, observed.adapter
+        ));
+    }
+    check_eq(
+        "chat_template",
+        &expected.chat_template,
+        &observed.chat_template,
+        &mut mismatches,
+    );
+    if let Some(ref j1_tmpl) = j1_obs.template_sha256
+        && normalize_sha256(&expected.chat_template) != normalize_sha256(j1_tmpl)
+    {
+        mismatches.push(format!(
+            "j1.template_sha256: expected `{}` != observed `{}`",
+            normalize_sha256(&expected.chat_template),
+            normalize_sha256(j1_tmpl)
+        ));
+    }
+    check_sha(
+        "tokenizer_sha256",
+        &expected.tokenizer_sha256,
+        &observed.tokenizer_sha256,
+        &mut mismatches,
+    );
+    if let Some(ref j1_tok) = j1_obs.tokenizer_sha256 {
+        check_sha(
+            "j1.tokenizer_sha256",
+            &expected.tokenizer_sha256,
+            j1_tok,
+            &mut mismatches,
+        );
+    }
+    check_sha(
+        "semantic_digest",
+        &expected.semantic_digest,
+        &observed.semantic_digest,
+        &mut mismatches,
+    );
+    check_sha(
+        "plan_digest",
+        &expected.plan_digest,
+        &observed.plan_digest,
+        &mut mismatches,
+    );
+    check_sha(
+        "weight_digest",
+        &expected.weight_digest,
+        &observed.weight_digest,
+        &mut mismatches,
+    );
+    if let Some(ref j1_base) = j1_obs.base_sha256 {
+        check_sha("j1.base_sha256", &expected.weight_digest, j1_base, &mut mismatches);
+    }
+    if expected.actual_backend.trim().is_empty()
+        || !expected
+            .actual_backend
+            .trim()
+            .eq_ignore_ascii_case(observed.actual_backend.trim())
+    {
+        mismatches.push(format!(
+            "actual_backend: expected `{}` != observed `{}`",
+            expected.actual_backend.trim(),
+            observed.actual_backend.trim()
+        ));
+    }
+    if let Some(ref j1_backend) = j1_obs.backend
+        && !expected.actual_backend.trim().eq_ignore_ascii_case(j1_backend.trim())
+    {
+        mismatches.push(format!(
+            "j1.backend: expected `{}` != observed `{}`",
+            expected.actual_backend.trim(),
+            j1_backend.trim()
+        ));
+    }
+    check_eq(
+        "snapshot_id",
+        &expected.snapshot_id,
+        &observed.snapshot_id,
+        &mut mismatches,
+    );
+    if expected.generation != observed.generation {
+        mismatches.push(format!(
+            "generation: expected {} != observed {}",
+            expected.generation, observed.generation
+        ));
+    }
+
+    if !mismatches.is_empty() {
+        anyhow::bail!("BINDING_MISMATCH: {}", mismatches.join("; "));
+    }
+
+    Ok(TensvodeBindingReceipt {
+        j1_run_id: j1_receipt.run_id.clone(),
+        endpoint: j1_receipt.endpoint.clone(),
+        model: observed.model.clone(),
+        adapter: observed.adapter.clone(),
+        chat_template: observed.chat_template.clone(),
+        tokenizer_sha256: normalize_sha256(&observed.tokenizer_sha256),
+        semantic_digest: normalize_sha256(&observed.semantic_digest),
+        plan_digest: normalize_sha256(&observed.plan_digest),
+        weight_digest: normalize_sha256(&observed.weight_digest),
+        actual_backend: observed.actual_backend.clone(),
+        snapshot_id: observed.snapshot_id.clone(),
+        generation: observed.generation,
+        verified_at: chrono::Utc::now().to_rfc3339(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

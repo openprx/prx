@@ -97,8 +97,9 @@ pub use tv_contracts::{
     SCHEMA_STEP_LABEL_V1, SCHEMA_STEP_RECEIPT_V1, TvEvidenceAttestation, TvEvidenceExit, TvEvidenceMetrics,
     TvEvidenceOutcome, TvEvidenceV1, TvResourceEvent, TvRewardV1, TvSplitKind, TvSplitRegistryEntryV1,
     build_tv_evidence_from_s8, evaluate_reward_truth_v2_1, filter_grpo_eligible_groups, is_attributed_oom_event,
-    normalized_task_digest, parse_strict_jsonl_file, validate_split_registry_entries, validate_tv_evidence_v1,
-    verify_no_duplicate_json_keys, write_canonical_jsonl_atomic,
+    normalized_task_digest, parse_strict_jsonl_file, parse_tv_evidence_v1_strict, validate_split_registry_entries,
+    validate_tv_evidence_v1, verify_no_duplicate_json_keys, verify_split_registry_coverage,
+    write_canonical_jsonl_atomic,
 };
 
 #[cfg(test)]

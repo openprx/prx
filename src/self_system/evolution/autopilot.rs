@@ -416,6 +416,36 @@ pub fn maybe_rollback_strategy_on_regression(
     rollback_strategy_version(workspace_dir, &reason, run_id).map(Some)
 }
 
+/// Wire workspace Negative-Result Ledger history into [`crate::research::planner::BudgetedResearchPlanner`]
+/// so autonomous research planning automatically inherits recorded workspace failures without
+/// altering ordinary agent autonomy or autopilot behavior.
+pub fn plan_research_autopilot_round(
+    workspace_dir: &Path,
+    policy: crate::research::planner::PlannerPolicy,
+    mut state: crate::research::planner::PlannerLoopState,
+    candidates: &[crate::research::planner::PlannerCandidate],
+) -> Result<crate::research::planner::PlannerDecision> {
+    let entries = list_negative_results(workspace_dir, None, None, 200)?;
+    for entry in entries {
+        if entry.attempts_count > 0 {
+            let key = entry.hypothesis.trim().to_owned();
+            if key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                state
+                    .failed_memory
+                    .entry(key.clone())
+                    .or_insert(crate::research::planner::PlannerFailureRecord {
+                        param_digest: key,
+                        operation: crate::research::planner::ResearchOperationKind::StageAPruneExperts,
+                        reason: entry.reason,
+                        failed_round: state.rounds_completed,
+                    });
+            }
+        }
+    }
+    let planner = crate::research::planner::BudgetedResearchPlanner::new(policy);
+    planner.plan_next_round(&state, candidates)
+}
+
 fn collect_recurring_failures(workspace_dir: &Path, threshold: u64) -> Result<Vec<String>> {
     let mut entries: Vec<_> = list_negative_results(workspace_dir, None, None, 200)?
         .into_iter()

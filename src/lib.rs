@@ -96,6 +96,7 @@ pub mod platform;
 pub mod plugins;
 pub mod providers;
 pub mod recovery;
+pub mod research;
 pub mod router;
 pub mod runtime;
 pub mod schema_migration;
