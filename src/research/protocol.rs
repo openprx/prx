@@ -774,7 +774,7 @@ pub(crate) mod tests {
                 non_inferiority_margin: -0.01,
                 min_gain_threshold: 0.05,
                 bootstrap_resamples: 10_000,
-                bootstrap_seed: 20261215,
+                bootstrap_seed: 20_261_215,
                 confidence_level: 0.95,
             },
             stopping_rules: vec!["budget_exhausted".to_owned(), "max_rounds_3".to_owned()],

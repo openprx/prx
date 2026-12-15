@@ -760,12 +760,12 @@ pub(crate) mod tests {
         }
 
         let (rw, pe, _strata, per_proj) =
-            compute_paired_cluster_stats(&clusters, 10_000, 20261215, 0.95).expect("stats");
+            compute_paired_cluster_stats(&clusters, 10_000, 20_261_215, 0.95).expect("stats");
         assert_eq!(per_proj.len(), 20);
         assert_eq!(rw.denominator, 195);
         assert_eq!(pe.denominator, 20);
-        assert!((rw.point_estimate * 100.0 - 27.692_307_692_3).abs() < 1e-4);
-        assert!((pe.point_estimate * 100.0 - 3.50).abs() < 1e-9);
+        assert!(rw.point_estimate.mul_add(100.0, -27.692_307_692_3).abs() < 1e-4);
+        assert!(pe.point_estimate.mul_add(100.0, -3.50).abs() < 1e-9);
         assert!(rw.same_estimand_verified);
         assert!(pe.same_estimand_verified);
         // Same-estimand CIs: project_equal CI must surround 3.50 pp (NOT 27.69 pp!), and reject 5pp gain!

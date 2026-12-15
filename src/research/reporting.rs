@@ -465,7 +465,7 @@ mod tests {
             Some(review.review_digest.clone()),
             ResearchConclusion::Supported,
             "Candidate beats control across all project clusters.",
-            citations.clone(),
+            citations,
             manifest.draft.source_digests.clone(),
             vec![manifest.draft.candidate.weight_digest.clone()],
             vec!["none observed on dev".to_owned()],

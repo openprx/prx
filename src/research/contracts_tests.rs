@@ -98,7 +98,7 @@ fn sample_fixture_chain() -> BTreeMap<String, Value> {
         "control_sha256": "8cb7aac3aa3fe9873f2c50478f1849a845ffd85aef4543ad4e45a2b5a57bd3fe",
         "projects": ["p01", "p02"],
         "backend": "cpu",
-        "budget_millis": 120000,
+        "budget_millis": 120_000,
         "lease_epoch": 2,
         "proposer": "design",
         "previous_sha256": recipe_sha
@@ -436,7 +436,7 @@ fn b01_to_b07_and_b10_counterexamples_all_closed() {
                 evidence: base_evidence("ro-pos", TvEvidenceOutcome::AllRequiredPassed),
             },
             KeyedEvidenceRow {
-                join_key: neg_key.clone(),
+                join_key: neg_key,
                 step_status: "completed".to_owned(),
                 evidence: base_evidence("ro-neg", TvEvidenceOutcome::AssertionFailed),
             },
@@ -475,7 +475,7 @@ fn b01_to_b07_and_b10_counterexamples_all_closed() {
         split: "train".to_owned(),
         approved: true,
         verified: true,
-        messages: msgs.clone(),
+        messages: msgs,
         recovery_summary: None,
         metadata: BTreeMap::new(),
         interrupted: false,
@@ -500,7 +500,7 @@ fn b01_to_b07_and_b10_counterexamples_all_closed() {
         target_split: "train".to_owned(),
         strict_v2_1_splits: true,
         run_id: Some("run-001".to_owned()),
-        required_split_registry: Some(vec![reg_entry.clone()]),
+        required_split_registry: Some(vec![reg_entry]),
         ..J2ExportOptions::default()
     };
     let rep1 = export_j2_trajectories(

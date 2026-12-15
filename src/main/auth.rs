@@ -335,6 +335,7 @@ mod tests {
             Commands::Tasks { .. } => "Tasks",
             Commands::Memory { .. } => "Memory",
             Commands::Evolution { .. } => "Evolution",
+            Commands::Research { .. } => "Research",
             #[cfg(feature = "wasm-plugins")]
             Commands::Plugin { .. } => "Plugin",
             Commands::Cost { .. } => "Cost",
@@ -387,6 +388,10 @@ mod tests {
             (&["prx", "tasks", "list"], cli_tracing::CliCommand::Tasks),
             (&["prx", "memory", "reindex"], cli_tracing::CliCommand::Memory),
             (&["prx", "evolution", "status"], cli_tracing::CliCommand::Evolution),
+            (
+                &["prx", "research", "verify-contracts", "--dir", "/tmp"],
+                cli_tracing::CliCommand::Research,
+            ),
             (&["prx", "cost"], cli_tracing::CliCommand::Cost),
             (&["prx", "fitness", "status"], cli_tracing::CliCommand::Fitness),
             (&["prx", "cron", "list"], cli_tracing::CliCommand::Cron),
@@ -452,6 +457,7 @@ mod tests {
             "Tasks",
             "Memory",
             "Evolution",
+            "Research",
             "Cost",
             "Fitness",
             "Cron",
