@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::research::analysis::{ResearchReviewer, ReviewArtifact};
 use crate::research::claims::{ClaimLedger, ClaimRecord};
 use crate::research::contracts::verify_contract_chain_dir;
+use crate::research::dashboard::build_and_write_dashboard_from_dir;
 use crate::research::lease::ResearchControlStore;
 use crate::research::protocol::{FrozenStudyManifest, ModelStudyDraft, PreregisteredStudyContract};
 use crate::research::reporting::{
@@ -151,6 +152,18 @@ pub enum ResearchCommands {
         #[arg(long)]
         dir: PathBuf,
     },
+    /// Render a self-contained offline HTML5/SVG research dashboard and lineage viewer.
+    Dashboard {
+        /// Directory containing research report artifacts (`report.json`, `claims_ledger.json`, etc.).
+        #[arg(long)]
+        dir: PathBuf,
+        /// Output HTML file path (e.g. `dashboard.html`).
+        #[arg(long)]
+        out: PathBuf,
+        /// Optional directory containing the 6-file contract chain (`component.json` .. `verdict.json`).
+        #[arg(long)]
+        contracts: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -229,6 +242,7 @@ pub async fn handle_command(command: ResearchCommands, config: &Config) -> Resul
             actor,
         } => handle_revoke(&ledger, &target, &reason, &actor, &out),
         ResearchCommands::VerifyContracts { dir } => handle_verify_contracts(&dir),
+        ResearchCommands::Dashboard { dir, out, contracts } => handle_dashboard(&dir, &out, contracts.as_deref()),
     }
 }
 
@@ -534,6 +548,11 @@ fn handle_revoke(ledger_path: &Path, target: &str, reason: &str, actor: &str, ou
 
 fn handle_verify_contracts(dir: &Path) -> Result<String> {
     let summary = verify_contract_chain_dir(dir)?;
+    Ok(serde_json::to_string_pretty(&summary)?)
+}
+
+fn handle_dashboard(dir: &Path, out: &Path, contracts: Option<&Path>) -> Result<String> {
+    let summary = build_and_write_dashboard_from_dir(dir, out, contracts)?;
     Ok(serde_json::to_string_pretty(&summary)?)
 }
 

@@ -9,6 +9,7 @@ pub mod analysis;
 pub mod claims;
 pub mod cli;
 pub mod contracts;
+pub mod dashboard;
 pub mod lease;
 pub mod planner;
 pub mod protocol;

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::research::analysis::{ResearchConclusion, ResearchReviewer, ReviewArtifact};
 use crate::research::claims::{ClaimLedger, ClaimRecord, DependentReportRecord, MetricCitation};
+use crate::research::dashboard::{build_dashboard_data_from_artifacts, render_research_dashboard_html};
 use crate::research::protocol::FrozenStudyManifest;
 use crate::research::runner::{ExecutionGrantScope, SignedExecutionGrant, load_attempt_receipts_from_dir};
 use crate::research::{
@@ -48,7 +49,12 @@ pub struct GeneratedReportBundle {
     pub json_path: PathBuf,
     pub ledger_path: PathBuf,
     pub reproduction_index_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard_path: Option<PathBuf>,
 }
+
+/// Alias preserving backwards-compatible references to the generated report bundle.
+pub type ResearchReportBundle = GeneratedReportBundle;
 
 /// Independently reproduce a [`ReviewArtifact`] from raw receipt bytes into `clean_out_dir`.
 #[allow(clippy::too_many_arguments)]
@@ -361,6 +367,31 @@ pub fn generate_research_report(
     let _ = write_private_json_atomic(&ledger_path, ledger)?;
     let _ = write_private_json_atomic(&reproduction_index_path, &reproduction)?;
 
+    let dashboard_data = build_dashboard_data_from_artifacts(
+        &report_id,
+        &report_digest,
+        review,
+        reproduction,
+        ledger,
+        effective_status,
+        release_eligible,
+        repro_verified,
+    );
+    let dashboard_html = render_research_dashboard_html(&dashboard_data);
+    for marker in sealed_sentinels {
+        if !marker.is_empty() && dashboard_html.contains(marker.as_str()) {
+            let _ = fs::remove_file(&markdown_path);
+            let _ = fs::remove_file(&json_path);
+            return Err(ResearchError::new(
+                ResearchErrorCode::SealedLeakage,
+                "sealed sentinel detected in report dashboard HTML; write aborted",
+            )
+            .into());
+        }
+    }
+    let dashboard_path = out_dir.join("dashboard.html");
+    let _ = write_private_bytes_atomic(&dashboard_path, dashboard_html.as_bytes())?;
+
     Ok(GeneratedReportBundle {
         report_id,
         report_digest,
@@ -370,6 +401,7 @@ pub fn generate_research_report(
         json_path,
         ledger_path,
         reproduction_index_path,
+        dashboard_path: Some(dashboard_path),
     })
 }
 
