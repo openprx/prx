@@ -749,13 +749,7 @@ pub(super) async fn post_rf_message(
         (Ok(content), Ok(hash)) => (content, hash),
         _ => return storage_unavailable("the caller context could not be encoded"),
     };
-    let workspace = selected
-        .runtime
-        .config_generation
-        .effective
-        .workspace_dir
-        .to_string_lossy()
-        .into_owned();
+    let workspace = selected.runtime.config_generation.effective.workspace_id().into_owned();
     // Deleted runs whose job ended (after a restart, too) are tombstoned
     // before this turn reads its history.
     super::rf_delete::settle_deleted(&state, &workspace, &principal.owner_id, &session_id).await;

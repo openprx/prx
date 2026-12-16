@@ -1429,6 +1429,9 @@ fn preserve_deferred_fields(old: &Config, desired: Config, fields: &[String]) ->
     }
     let mut effective: Config = serde_json::from_value(effective_value)?;
     effective.workspace_dir = old.workspace_dir.clone();
+    effective.workspace_identity = old.workspace_identity.clone();
+    effective.active_project_id = old.active_project_id.clone();
+    effective.runtime_project_context = old.runtime_project_context.clone();
     effective.config_path = old.config_path.clone();
     Ok(effective)
 }

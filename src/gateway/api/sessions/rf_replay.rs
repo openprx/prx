@@ -331,13 +331,7 @@ async fn cancel_run(state: &AppState, workspace: &str, attempt: RfAttempt) -> Re
 }
 
 fn workspace_of(state: &AppState) -> String {
-    state
-        .config
-        .pin()
-        .effective
-        .workspace_dir
-        .to_string_lossy()
-        .into_owned()
+    state.config.pin().effective.workspace_id().into_owned()
 }
 
 /// `POST /api/sessions/{session_id}/runs/{run_id}/cancel`: answers

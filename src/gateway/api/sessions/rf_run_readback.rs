@@ -53,13 +53,7 @@ fn run_unknown() -> Response {
 }
 
 fn workspace_of(state: &AppState) -> String {
-    state
-        .config
-        .pin()
-        .effective
-        .workspace_dir
-        .to_string_lossy()
-        .into_owned()
+    state.config.pin().effective.workspace_id().into_owned()
 }
 
 /// `GET /api/sessions/{session_id}/runs/{run_id}`: `200` with the run's

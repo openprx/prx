@@ -1210,4 +1210,24 @@ mod pinned_parent_process_binding_tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn preserve_deferred_fields_retains_runtime_workspace_identity() -> anyhow::Result<()> {
+        let mut old = Config::default();
+        old.workspace_dir = std::path::PathBuf::from("/prx/ws-live");
+        old.workspace_identity = Some("ws-11111111-2222-3333-4444-555555555555".to_owned());
+        old.active_project_id = Some("proj-0123456789abcdef".to_owned());
+        old.config_path = std::path::PathBuf::from("/prx/config.toml");
+
+        let mut desired = old.clone();
+        desired.gateway.paired_tokens.push("sha256:test".to_owned());
+
+        let effective = preserve_deferred_fields(&old, desired, &["gateway".to_owned()])?;
+        assert_eq!(effective.workspace_dir, old.workspace_dir);
+        assert_eq!(effective.workspace_identity, old.workspace_identity);
+        assert_eq!(effective.workspace_id().as_ref(), "ws-11111111-2222-3333-4444-555555555555");
+        assert_eq!(effective.active_project_id, old.active_project_id);
+        assert_eq!(effective.config_path, old.config_path);
+        Ok(())
+    }
 }

@@ -31,13 +31,7 @@ pub(super) async fn child_messages(
         return None;
     }
     let memory = Arc::clone(&state.mem);
-    let workspace = state
-        .config
-        .pin()
-        .effective
-        .workspace_dir
-        .to_string_lossy()
-        .into_owned();
+    let workspace = state.config.pin().effective.workspace_id().into_owned();
     let owner = owner_id.to_owned();
     let key = session_id.to_owned();
     let read =

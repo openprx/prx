@@ -211,13 +211,7 @@ async fn admit(state: &AppState, session_key: String, request: Request) -> Resul
     let body = to_bytes(request.into_body(), BODY_MAX_BYTES)
         .await
         .map_err(|_| Box::new(field_invalid("the body could not be read within 64 KiB")))?;
-    let workspace_id = state
-        .config
-        .pin()
-        .effective
-        .workspace_dir
-        .to_string_lossy()
-        .into_owned();
+    let workspace_id = state.config.pin().effective.workspace_id().into_owned();
     sweep_workspace_once(state, &workspace_id).await;
     Ok((
         Scope {
@@ -359,13 +353,7 @@ async fn sweep_workspace_once(state: &AppState, workspace_id: &str) {
 /// earlier process is live). A failure is logged by the sweep and the gateway
 /// starts; the next rf request retries it.
 pub(in crate::gateway) async fn settle_pending_at_startup(state: &AppState) {
-    let workspace_id = state
-        .config
-        .pin()
-        .effective
-        .workspace_dir
-        .to_string_lossy()
-        .into_owned();
+    let workspace_id = state.config.pin().effective.workspace_id().into_owned();
     sweep_workspace_once(state, &workspace_id).await;
 }
 
