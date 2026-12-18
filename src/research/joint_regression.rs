@@ -325,6 +325,14 @@ pub struct JointRegressionReport {
     pub reward_rule_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub j1_receipt: Option<crate::providers::tensvode::TensvodeJ1Receipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decision_endpoint_probes: Vec<crate::research::joint_regression_live::DecisionProbeSummary>,
     pub domains: Vec<DomainRegressionRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub six_clocks: Option<SixClocksBreakdown>,
@@ -646,6 +654,10 @@ pub fn run_joint_regression(options: &JointRegressionOptions) -> Result<JointReg
         baseline_context_tokens: BASELINE_CONTEXT_TOKENS,
         reward_rule_version: RULE_VERSION_REWARD_TRUTH_V2_1.to_owned(),
         handoff_digest: options.handoff_digest.clone(),
+        endpoint: None,
+        target_profile: Some("offline_mock".to_owned()),
+        j1_receipt: None,
+        decision_endpoint_probes: Vec::new(),
         domains: records,
         six_clocks,
         jev_decision_index,

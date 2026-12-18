@@ -62,6 +62,15 @@ async fn async_main(cli: Cli) -> Result<()> {
         return Ok(());
     }
 
+    // Skydive stdio MCP must stay stdout-clean for JSON-RPC 2.0 framing without config/tracing noise.
+    if let Commands::Skydive {
+        command: command @ openprx::skydive::SkydiveCommands::Mcp { .. },
+    } = &cli.command
+    {
+        openprx::skydive::handle_skydive_command(command.clone())?;
+        return Ok(());
+    }
+
     if let Commands::Token {
         command: TokenCommands::Issue { out, force },
     } = &cli.command

@@ -618,6 +618,13 @@ pub async fn dispatch(command: Commands, config: Config) -> Result<()> {
             Ok(())
         }
 
+        Commands::Skydive { command } => {
+            if let Some(rendered) = openprx::skydive::handle_skydive_command(command)? {
+                println!("{rendered}");
+            }
+            Ok(())
+        }
+
         Commands::Causal { .. } => {
             println!("{}", openprx::decision_engine_cli::CAUSAL_DEPRECATION);
             Ok(())

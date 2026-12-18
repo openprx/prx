@@ -46,6 +46,7 @@ const fn cli_tracing_command(command: &Commands) -> cli_tracing::CliCommand {
         Commands::Memory { .. } => cli_tracing::CliCommand::Memory,
         Commands::Evolution { .. } => cli_tracing::CliCommand::Evolution,
         Commands::Research { .. } => cli_tracing::CliCommand::Research,
+        Commands::Skydive { .. } => cli_tracing::CliCommand::Skydive,
         #[cfg(feature = "wasm-plugins")]
         Commands::Plugin { .. } => cli_tracing::CliCommand::Plugin,
         Commands::Cost { .. } => cli_tracing::CliCommand::Cost,
@@ -700,6 +701,12 @@ Examples:
         command: openprx::research::cli::ResearchCommands,
     },
 
+    /// Edge perception, safety state machine, Six-Clocks telemetry replay, and stdio MCP bridge
+    Skydive {
+        #[command(subcommand)]
+        command: openprx::skydive::SkydiveCommands,
+    },
+
     /// Inspect, authorize, and reload trusted WASM plugin artifacts.
     #[cfg(feature = "wasm-plugins")]
     Plugin {
@@ -1284,6 +1291,7 @@ const fn read_only_management_command(command: &Commands) -> bool {
         ),
         Commands::Routes { routes_command } => matches!(routes_command, RoutesCommands::List { .. }),
         Commands::Research { .. } => true,
+        Commands::Skydive { .. } => true,
         Commands::Models { model_command } => {
             matches!(
                 model_command,

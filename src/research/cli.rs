@@ -14,6 +14,7 @@ use crate::research::claims::{ClaimLedger, ClaimRecord};
 use crate::research::contracts::verify_contract_chain_dir;
 use crate::research::dashboard::build_and_write_dashboard_from_dir;
 use crate::research::joint_regression::{JointDomainKind, JointRegressionOptions, run_and_write_joint_regression};
+use crate::research::joint_regression_live::{LiveJointRegressionConfig, run_and_write_live_joint_regression};
 use crate::research::lease::ResearchControlStore;
 use crate::research::protocol::{FrozenStudyManifest, ModelStudyDraft, PreregisteredStudyContract};
 use crate::research::reporting::{
@@ -174,6 +175,36 @@ pub enum ResearchCommands {
         /// Run offline deterministic fixtures without requiring a live GPU or external API keys.
         #[arg(long, default_value_t = false)]
         mock: bool,
+        /// Live Tensvode HTTP endpoint (local `http://127.0.0.1:18080/v1` or remote Vast `https://.../v1`).
+        #[arg(long)]
+        tv_endpoint: Option<String>,
+        /// Expected model ID on the live Tensvode endpoint (auto-discovered via `/v1/models` if omitted).
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional expected base weights SHA-256 digest for J1 identity binding.
+        #[arg(long)]
+        expected_base_sha256: Option<String>,
+        /// Optional expected compose graph SHA-256 digest for J1 extended identity binding.
+        #[arg(long)]
+        expected_compose_graph_sha256: Option<String>,
+        /// Optional expected JEV head SHA-256 digest for J1 extended identity binding.
+        #[arg(long)]
+        expected_jev_head_sha256: Option<String>,
+        /// Optional expected quant codec identifier for J1 extended identity binding.
+        #[arg(long)]
+        expected_quant_codec: Option<String>,
+        /// Optional expected abliteration patch SHA-256 digest for J1 extended identity binding.
+        #[arg(long)]
+        expected_abliteration_patch_sha256: Option<String>,
+        /// Optional environment variable name holding a Bearer token for remote Vast `tv serve`.
+        #[arg(long)]
+        api_key_env: Option<String>,
+        /// Allow Tier0 / demo models during smoke verification (formal scoring remains J1-gated).
+        #[arg(long, default_value_t = false)]
+        allow_demo_model: bool,
+        /// Per-request HTTP timeout in seconds for live probes (default: 60s).
+        #[arg(long, default_value_t = 60)]
+        timeout_secs: u64,
         /// Optional comma-separated subset of domains (defaults to all 8 domains).
         #[arg(long)]
         domains: Option<String>,
@@ -263,9 +294,37 @@ pub async fn handle_command(command: ResearchCommands, config: &Config) -> Resul
         ResearchCommands::JointRegression {
             out,
             mock,
+            tv_endpoint,
+            model,
+            expected_base_sha256,
+            expected_compose_graph_sha256,
+            expected_jev_head_sha256,
+            expected_quant_codec,
+            expected_abliteration_patch_sha256,
+            api_key_env,
+            allow_demo_model,
+            timeout_secs,
             domains,
             handoff,
-        } => handle_joint_regression(&out, mock, domains.as_deref(), handoff.as_deref()),
+        } => {
+            handle_joint_regression(
+                &out,
+                mock,
+                tv_endpoint,
+                model,
+                expected_base_sha256,
+                expected_compose_graph_sha256,
+                expected_jev_head_sha256,
+                expected_quant_codec,
+                expected_abliteration_patch_sha256,
+                api_key_env,
+                allow_demo_model,
+                timeout_secs,
+                domains.as_deref(),
+                handoff.as_deref(),
+            )
+            .await
+        }
     }
 }
 
@@ -579,9 +638,20 @@ fn handle_dashboard(dir: &Path, out: &Path, contracts: Option<&Path>) -> Result<
     Ok(serde_json::to_string_pretty(&summary)?)
 }
 
-fn handle_joint_regression(
+#[allow(clippy::too_many_arguments)]
+async fn handle_joint_regression(
     out: &Path,
     mock: bool,
+    tv_endpoint: Option<String>,
+    model: Option<String>,
+    expected_base_sha256: Option<String>,
+    expected_compose_graph_sha256: Option<String>,
+    expected_jev_head_sha256: Option<String>,
+    expected_quant_codec: Option<String>,
+    expected_abliteration_patch_sha256: Option<String>,
+    api_key_env: Option<String>,
+    allow_demo_model: bool,
+    timeout_secs: u64,
     domains_csv: Option<&str>,
     handoff: Option<&Path>,
 ) -> Result<String> {
@@ -589,12 +659,51 @@ fn handle_joint_regression(
         Some(csv) => csv.split(',').map(JointDomainKind::parse).collect::<Result<Vec<_>>>()?,
         None => JointDomainKind::ALL.to_vec(),
     };
-    let options = JointRegressionOptions {
-        mock_mode: mock,
+    if mock {
+        let options = JointRegressionOptions {
+            mock_mode: true,
+            domains,
+            ..JointRegressionOptions::default()
+        };
+        let report = run_and_write_joint_regression(out, &options, handoff)?;
+        return Ok(serde_json::to_string_pretty(&report)?);
+    }
+    let endpoint = tv_endpoint
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var(crate::providers::tensvode::TENSVODE_BASE_URL_ENV)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            std::env::var(crate::providers::tensvode::TENSVODE_BASE_URL_FALLBACK_ENV)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "live joint-regression requires --tv-endpoint (or PRX_TENSVODE_BASE_URL); pass --mock for offline verification"
+            )
+        })?;
+    let defaults = JointRegressionOptions::default();
+    let cfg = LiveJointRegressionConfig {
+        run_id: defaults.run_id,
+        endpoint,
+        expected_model_id: model,
+        expected_base_sha256,
+        expected_compose_graph_sha256,
+        expected_jev_head_sha256,
+        expected_quant_codec,
+        expected_abliteration_patch_sha256,
+        api_key_env,
+        allow_demo_model,
+        timeout_secs,
         domains,
-        ..JointRegressionOptions::default()
+        handoff_digest: None,
+        repo_commit: defaults.repo_commit,
     };
-    let report = run_and_write_joint_regression(out, &options, handoff)?;
+    let report = run_and_write_live_joint_regression(out, &cfg, handoff).await?;
     Ok(serde_json::to_string_pretty(&report)?)
 }
 

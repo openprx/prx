@@ -11,6 +11,9 @@ pub mod cli;
 pub mod contracts;
 pub mod dashboard;
 pub mod joint_regression;
+pub mod joint_regression_live;
+#[cfg(test)]
+mod joint_regression_live_tests;
 pub mod lease;
 pub mod planner;
 pub mod protocol;
