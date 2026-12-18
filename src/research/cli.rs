@@ -202,6 +202,9 @@ pub enum ResearchCommands {
         /// Allow Tier0 / demo models during smoke verification (formal scoring remains J1-gated).
         #[arg(long, default_value_t = false)]
         allow_demo_model: bool,
+        /// Require `POST /v1/decisions` p95 latency < 8.0 ms (GPU Loop-1 gate) for `all_domains_passed`.
+        #[arg(long, default_value_t = false)]
+        enforce_loop1_latency_gate: bool,
         /// Per-request HTTP timeout in seconds for live probes (default: 60s).
         #[arg(long, default_value_t = 60)]
         timeout_secs: u64,
@@ -303,6 +306,7 @@ pub async fn handle_command(command: ResearchCommands, config: &Config) -> Resul
             expected_abliteration_patch_sha256,
             api_key_env,
             allow_demo_model,
+            enforce_loop1_latency_gate,
             timeout_secs,
             domains,
             handoff,
@@ -319,6 +323,7 @@ pub async fn handle_command(command: ResearchCommands, config: &Config) -> Resul
                 expected_abliteration_patch_sha256,
                 api_key_env,
                 allow_demo_model,
+                enforce_loop1_latency_gate,
                 timeout_secs,
                 domains.as_deref(),
                 handoff.as_deref(),
@@ -651,6 +656,7 @@ async fn handle_joint_regression(
     expected_abliteration_patch_sha256: Option<String>,
     api_key_env: Option<String>,
     allow_demo_model: bool,
+    enforce_loop1_latency_gate: bool,
     timeout_secs: u64,
     domains_csv: Option<&str>,
     handoff: Option<&Path>,
@@ -698,6 +704,7 @@ async fn handle_joint_regression(
         expected_abliteration_patch_sha256,
         api_key_env,
         allow_demo_model,
+        enforce_loop1_latency_gate,
         timeout_secs,
         domains,
         handoff_digest: None,

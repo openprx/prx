@@ -5,10 +5,12 @@ use axum::{Json, Router};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::decision_engine::prediction::tensvode::{BoundedDecisionQueryKind, DecisionServedVia};
 use crate::research::BASELINE_CONTEXT_TOKENS;
-use crate::research::joint_regression::JointDomainKind;
+use crate::research::joint_regression::{JointDomainKind, LOOP1_DECISION_TARGET_MS};
 use crate::research::joint_regression_live::{
-    LiveJointRegressionConfig, classify_target_profile, run_and_write_live_joint_regression,
+    DecisionLatencyTelemetry, DecisionProbeSummary, LiveJointRegressionConfig, classify_target_profile,
+    run_and_write_live_joint_regression,
 };
 use crate::self_system::evolution::tv_contracts::{TvEvidenceV1, validate_tv_evidence_v1};
 
@@ -20,6 +22,46 @@ fn classify_target_profile_distinguishes_loopback_and_remote_vast() {
         classify_target_profile("https://gpu-node.example.com/v1"),
         "remote_vast"
     );
+}
+
+#[test]
+fn decision_latency_telemetry_computes_p50_p95_and_loop1_target() {
+    let make_probe = |ms: f64, via: DecisionServedVia| DecisionProbeSummary {
+        query_kind: BoundedDecisionQueryKind::ForMe,
+        best_option: "for_me".to_owned(),
+        confidence: 0.9,
+        entropy_nats: 0.2,
+        should_abstain: false,
+        escalate_loops: false,
+        decision_ms: ms,
+        served_via: via,
+    };
+    let fast = vec![
+        make_probe(1.2, DecisionServedVia::DecisionsEndpoint),
+        make_probe(2.4, DecisionServedVia::DecisionsEndpoint),
+        make_probe(3.1, DecisionServedVia::DecisionsEndpoint),
+        make_probe(4.5, DecisionServedVia::DecisionsEndpoint),
+        make_probe(5.8, DecisionServedVia::DecisionsEndpoint),
+        make_probe(7.2, DecisionServedVia::LogprobsFallback),
+    ];
+    let fast_tel = DecisionLatencyTelemetry::from_probes(&fast).expect("test: non-empty telemetry");
+    assert_eq!(fast_tel.sample_count, 6);
+    assert_eq!(fast_tel.decisions_endpoint_count, 5);
+    assert_eq!(fast_tel.logprobs_fallback_count, 1);
+    assert!((fast_tel.loop1_target_ms - LOOP1_DECISION_TARGET_MS).abs() < 1e-9);
+    assert!((fast_tel.p50_ms - 3.1).abs() < 1e-9);
+    assert!((fast_tel.p95_ms - 7.2).abs() < 1e-9);
+    assert!((fast_tel.max_ms - 7.2).abs() < 1e-9);
+    assert!(fast_tel.p50_within_loop1_target);
+    assert!(fast_tel.p95_within_loop1_target);
+
+    let slow = vec![
+        make_probe(4.0, DecisionServedVia::DecisionsEndpoint),
+        make_probe(9.5, DecisionServedVia::DecisionsEndpoint),
+    ];
+    let slow_tel = DecisionLatencyTelemetry::from_probes(&slow).expect("test: slow telemetry");
+    assert!(slow_tel.p50_within_loop1_target);
+    assert!(!slow_tel.p95_within_loop1_target);
 }
 
 #[tokio::test]
@@ -227,6 +269,7 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
         expected_abliteration_patch_sha256: Some(ablit_sha),
         api_key_env: None,
         allow_demo_model: false,
+        enforce_loop1_latency_gate: true,
         timeout_secs: 15,
         domains: JointDomainKind::ALL.to_vec(),
         handoff_digest: None,
@@ -250,6 +293,16 @@ async fn live_8_domain_joint_regression_passes_against_mock_tv_serve() {
     assert_eq!(j1.semantic_probe_ok, Some(true));
     assert_eq!(j1.tool_call_probe_ok, Some(true));
     assert!(report.decision_endpoint_probes.len() >= 6);
+    let latency_tel = report
+        .decision_latency_telemetry
+        .as_ref()
+        .expect("test: decision_latency_telemetry present");
+    assert_eq!(latency_tel.sample_count, report.decision_endpoint_probes.len());
+    assert_eq!(latency_tel.decisions_endpoint_count, 6);
+    assert_eq!(latency_tel.logprobs_fallback_count, 0);
+    assert!((latency_tel.loop1_target_ms - LOOP1_DECISION_TARGET_MS).abs() < 1e-9);
+    assert!(latency_tel.p50_within_loop1_target);
+    assert!(latency_tel.p95_within_loop1_target);
     assert!(report.six_clocks.is_some());
     assert!(report.jev_decision_index.is_some());
 

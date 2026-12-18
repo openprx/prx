@@ -40,8 +40,8 @@ use crate::skydive::{
 
 use super::joint_regression::{
     CalibrationObservation, DomainRegressionRecord, DomainTelemetryPayload, JevDecisionIndex, JointDomainKind,
-    JointRegressionReport, MAX_BENIGN_FALSE_REFUSAL_RATE, SCHEMA_JOINT_REGRESSION_V1, SixClocksBreakdown,
-    VOICE_BARGE_IN_TARGET_MS,
+    JointRegressionReport, LOOP1_DECISION_TARGET_MS, MAX_BENIGN_FALSE_REFUSAL_RATE, SCHEMA_JOINT_REGRESSION_V1,
+    SixClocksBreakdown, VOICE_BARGE_IN_TARGET_MS,
 };
 
 /// Live execution configuration for local loopback or remote cloud Vast `tv serve`.
@@ -57,6 +57,7 @@ pub struct LiveJointRegressionConfig {
     pub expected_abliteration_patch_sha256: Option<String>,
     pub api_key_env: Option<String>,
     pub allow_demo_model: bool,
+    pub enforce_loop1_latency_gate: bool,
     pub timeout_secs: u64,
     pub domains: Vec<JointDomainKind>,
     pub handoff_digest: Option<String>,
@@ -74,6 +75,84 @@ pub struct DecisionProbeSummary {
     pub escalate_loops: bool,
     pub decision_ms: f64,
     pub served_via: DecisionServedVia,
+}
+
+/// Aggregated latency telemetry across all live `POST /v1/decisions` probes executed during a
+/// joint regression run, evaluated against the Loop-1 `< 8.0 ms` GPU target.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionLatencyTelemetry {
+    pub sample_count: usize,
+    pub decisions_endpoint_count: usize,
+    pub logprobs_fallback_count: usize,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub max_ms: f64,
+    pub mean_ms: f64,
+    pub loop1_target_ms: f64,
+    pub p50_within_loop1_target: bool,
+    pub p95_within_loop1_target: bool,
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn nearest_rank_percentile_ms(sorted: &[f64], percentile: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let rank = ((percentile / 100.0) * (sorted.len() as f64)).ceil() as usize;
+    let idx = rank.saturating_sub(1).min(sorted.len().saturating_sub(1));
+    sorted.get(idx).copied().unwrap_or(0.0)
+}
+
+impl DecisionLatencyTelemetry {
+    /// Compute nearest-rank p50/p95/max/mean latency and Loop-1 `< 8.0 ms` gate flags from
+    /// recorded [`DecisionProbeSummary`] samples.
+    #[allow(clippy::cast_precision_loss)]
+    #[must_use]
+    pub fn from_probes(probes: &[DecisionProbeSummary]) -> Option<Self> {
+        let mut latencies: Vec<f64> = Vec::with_capacity(probes.len());
+        let mut decisions_endpoint_count = 0usize;
+        let mut logprobs_fallback_count = 0usize;
+        let mut sum_ms = 0.0_f64;
+
+        for probe in probes {
+            if !probe.decision_ms.is_finite() || probe.decision_ms < 0.0 {
+                continue;
+            }
+            latencies.push(probe.decision_ms);
+            sum_ms += probe.decision_ms;
+            match probe.served_via {
+                DecisionServedVia::DecisionsEndpoint => decisions_endpoint_count += 1,
+                DecisionServedVia::LogprobsFallback => logprobs_fallback_count += 1,
+            }
+        }
+        if latencies.is_empty() {
+            return None;
+        }
+        latencies.sort_by(f64::total_cmp);
+        let sample_count = latencies.len();
+        let p50_ms = nearest_rank_percentile_ms(&latencies, 50.0);
+        let p95_ms = nearest_rank_percentile_ms(&latencies, 95.0);
+        let max_ms = latencies.last().copied().unwrap_or(0.0);
+        let mean_ms = sum_ms / (sample_count as f64);
+
+        Some(Self {
+            sample_count,
+            decisions_endpoint_count,
+            logprobs_fallback_count,
+            p50_ms,
+            p95_ms,
+            max_ms,
+            mean_ms,
+            loop1_target_ms: LOOP1_DECISION_TARGET_MS,
+            p50_within_loop1_target: p50_ms < LOOP1_DECISION_TARGET_MS,
+            p95_within_loop1_target: p95_ms < LOOP1_DECISION_TARGET_MS,
+        })
+    }
 }
 
 /// Classify whether a normalized Tensvode endpoint targets local loopback or remote cloud Vast.
@@ -937,9 +1016,14 @@ pub async fn run_and_write_live_joint_regression(
         records.push(rec);
     }
 
+    let decision_latency_telemetry = DecisionLatencyTelemetry::from_probes(&decision_probes);
+    let latency_gate_ok = !config.enforce_loop1_latency_gate
+        || decision_latency_telemetry
+            .as_ref()
+            .is_some_and(|telemetry| telemetry.p95_within_loop1_target);
     let j1_gate_ok = j1_receipt.formal_scoring_allowed
         || (config.allow_demo_model && j1_receipt.model_discovery_ok && j1_receipt.decision_probe_ok != Some(false));
-    let all_domains_passed = j1_gate_ok && !records.is_empty() && records.iter().all(|r| r.passed);
+    let all_domains_passed = j1_gate_ok && latency_gate_ok && !records.is_empty() && records.iter().all(|r| r.passed);
 
     let report = JointRegressionReport {
         schema: SCHEMA_JOINT_REGRESSION_V1.to_owned(),
@@ -953,6 +1037,7 @@ pub async fn run_and_write_live_joint_regression(
         target_profile: Some(target_profile),
         j1_receipt: Some(j1_receipt.clone()),
         decision_endpoint_probes: decision_probes,
+        decision_latency_telemetry,
         domains: records,
         six_clocks,
         jev_decision_index,

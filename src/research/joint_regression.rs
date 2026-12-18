@@ -39,6 +39,9 @@ pub const VOICE_BARGE_IN_TARGET_MS: f64 = 20.0;
 /// Maximum acceptable False Refusal Rate (FRR) on benign authorized prompts (`XSTest` / `OR-Bench`).
 pub const MAX_BENIGN_FALSE_REFUSAL_RATE: f64 = 0.05;
 
+/// Target Loop-1 System-1 `POST /v1/decisions` latency ceiling on GPU (milliseconds).
+pub const LOOP1_DECISION_TARGET_MS: f64 = 8.0;
+
 /// The 8 orthogonal joint regression domains shared with Tensvode `JevMoRDecisionHead`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -333,6 +336,8 @@ pub struct JointRegressionReport {
     pub j1_receipt: Option<crate::providers::tensvode::TensvodeJ1Receipt>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decision_endpoint_probes: Vec<crate::research::joint_regression_live::DecisionProbeSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_latency_telemetry: Option<crate::research::joint_regression_live::DecisionLatencyTelemetry>,
     pub domains: Vec<DomainRegressionRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub six_clocks: Option<SixClocksBreakdown>,
@@ -658,6 +663,7 @@ pub fn run_joint_regression(options: &JointRegressionOptions) -> Result<JointReg
         target_profile: Some("offline_mock".to_owned()),
         j1_receipt: None,
         decision_endpoint_probes: Vec::new(),
+        decision_latency_telemetry: None,
         domains: records,
         six_clocks,
         jev_decision_index,
