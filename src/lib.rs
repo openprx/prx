@@ -105,6 +105,7 @@ pub mod self_system;
 pub mod service;
 pub mod session_worker;
 pub mod skills;
+pub mod skydive;
 pub(crate) mod tokens;
 pub mod tools;
 pub mod tunnel;

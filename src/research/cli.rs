@@ -13,6 +13,7 @@ use crate::research::analysis::{ResearchReviewer, ReviewArtifact};
 use crate::research::claims::{ClaimLedger, ClaimRecord};
 use crate::research::contracts::verify_contract_chain_dir;
 use crate::research::dashboard::build_and_write_dashboard_from_dir;
+use crate::research::joint_regression::{JointDomainKind, JointRegressionOptions, run_and_write_joint_regression};
 use crate::research::lease::ResearchControlStore;
 use crate::research::protocol::{FrozenStudyManifest, ModelStudyDraft, PreregisteredStudyContract};
 use crate::research::reporting::{
@@ -164,6 +165,22 @@ pub enum ResearchCommands {
         #[arg(long)]
         contracts: Option<PathBuf>,
     },
+    /// Run the 8-domain PRX x Tensvode joint regression harness (with Six Clocks & Jev Decision Index).
+    #[command(name = "joint-regression")]
+    JointRegression {
+        /// Output directory for per-domain `tv-evidence-v1` artifacts and `joint_regression_report.json`.
+        #[arg(long)]
+        out: PathBuf,
+        /// Run offline deterministic fixtures without requiring a live GPU or external API keys.
+        #[arg(long, default_value_t = false)]
+        mock: bool,
+        /// Optional comma-separated subset of domains (defaults to all 8 domains).
+        #[arg(long)]
+        domains: Option<String>,
+        /// Optional unified `tv-handoff/v1` manifest path to validate and bind into the report.
+        #[arg(long)]
+        handoff: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -243,6 +260,12 @@ pub async fn handle_command(command: ResearchCommands, config: &Config) -> Resul
         } => handle_revoke(&ledger, &target, &reason, &actor, &out),
         ResearchCommands::VerifyContracts { dir } => handle_verify_contracts(&dir),
         ResearchCommands::Dashboard { dir, out, contracts } => handle_dashboard(&dir, &out, contracts.as_deref()),
+        ResearchCommands::JointRegression {
+            out,
+            mock,
+            domains,
+            handoff,
+        } => handle_joint_regression(&out, mock, domains.as_deref(), handoff.as_deref()),
     }
 }
 
@@ -554,6 +577,25 @@ fn handle_verify_contracts(dir: &Path) -> Result<String> {
 fn handle_dashboard(dir: &Path, out: &Path, contracts: Option<&Path>) -> Result<String> {
     let summary = build_and_write_dashboard_from_dir(dir, out, contracts)?;
     Ok(serde_json::to_string_pretty(&summary)?)
+}
+
+fn handle_joint_regression(
+    out: &Path,
+    mock: bool,
+    domains_csv: Option<&str>,
+    handoff: Option<&Path>,
+) -> Result<String> {
+    let domains = match domains_csv.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(csv) => csv.split(',').map(JointDomainKind::parse).collect::<Result<Vec<_>>>()?,
+        None => JointDomainKind::ALL.to_vec(),
+    };
+    let options = JointRegressionOptions {
+        mock_mode: mock,
+        domains,
+        ..JointRegressionOptions::default()
+    };
+    let report = run_and_write_joint_regression(out, &options, handoff)?;
+    Ok(serde_json::to_string_pretty(&report)?)
 }
 
 #[cfg(test)]

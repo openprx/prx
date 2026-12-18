@@ -54,9 +54,10 @@ impl TryFrom<String> for BackendSelection {
             "compatible_http" => Self::Fixed(BackendKind::CompatibleHttp),
             "typesafe" => Self::Fixed(BackendKind::TypeSafe),
             "openrouter" => Self::Fixed(BackendKind::OpenRouter),
+            "tensvode" => Self::Fixed(BackendKind::Tensvode),
             _ => {
                 return Err(
-                    "decision_engine.backend.kind must be one of auto, builtin, compatible_http, typesafe, openrouter"
+                    "decision_engine.backend.kind must be one of auto, builtin, compatible_http, typesafe, openrouter, tensvode"
                         .to_string(),
                 );
             }

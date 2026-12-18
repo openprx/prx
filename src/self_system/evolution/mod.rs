@@ -28,6 +28,7 @@ pub mod scheduler;
 pub mod storage;
 pub mod trace;
 pub mod tv_contracts;
+pub mod tv_handoff;
 
 pub use analyzer::{AnalyzerDataSource, CandidatePriority, EvolutionAnalyzer, EvolutionCandidate, TrendAnalysis};
 pub use auto_distill::{

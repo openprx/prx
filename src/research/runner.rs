@@ -471,6 +471,7 @@ impl TrialExecutor for TvProcessExecutor {
                 allow_demo_model: false,
                 require_tool_call_probe: false,
                 require_semantic_probe: true,
+                ..Default::default()
             };
             probe_tensvode_j1(&client, &expected_j1, TensvodeProbeKind::FormalEval).await
         } else {
@@ -677,6 +678,10 @@ impl<'a> TvResearchRunner<'a> {
             actual_backend: manifest.draft.backend.clone(),
             snapshot_id: arm_spec.snapshot_id.clone(),
             generation: expected_generation,
+            compose_graph_sha256: None,
+            jev_head_sha256: None,
+            quant_codec: None,
+            abliteration_patch_sha256: None,
         };
 
         // 6. Prepare isolated per-attempt directory and execute.
@@ -978,6 +983,10 @@ mod tests {
                 actual_backend: actual_backend.clone(),
                 snapshot_id: ctx.expected_binding.snapshot_id.clone(),
                 generation: ctx.expected_binding.generation,
+                compose_graph_sha256: ctx.expected_binding.compose_graph_sha256.clone(),
+                jev_head_sha256: ctx.expected_binding.jev_head_sha256.clone(),
+                quant_codec: ctx.expected_binding.quant_codec.clone(),
+                abliteration_patch_sha256: ctx.expected_binding.abliteration_patch_sha256.clone(),
             };
             let j1_receipt = TensvodeJ1Receipt {
                 run_id: ctx.lease.attempt_id.clone(),
@@ -994,10 +1003,12 @@ mod tests {
                     quantization: Some("Q4_K_M".to_owned()),
                     context_length: Some(1_048_576),
                     is_demo_model: false,
+                    ..Default::default()
                 }),
                 model_discovery_ok: true,
                 semantic_probe_ok: Some(true),
                 tool_call_probe_ok: None,
+                decision_probe_ok: None,
                 formal_scoring_allowed: self.j1_formal_allowed,
                 failure_reasons: Vec::new(),
                 checked_at: "2026-12-15T12:00:00Z".to_owned(),
@@ -1351,10 +1362,12 @@ mod tests {
                 quantization: Some("Q4_K_M".to_owned()),
                 context_length: Some(crate::research::BASELINE_CONTEXT_TOKENS),
                 is_demo_model: false,
+                ..Default::default()
             }),
             model_discovery_ok: true,
             semantic_probe_ok: Some(true),
             tool_call_probe_ok: Some(true),
+            decision_probe_ok: None,
             formal_scoring_allowed: true,
             failure_reasons: Vec::new(),
             checked_at: "2026-12-15T12:00:00Z".to_owned(),
@@ -1370,6 +1383,10 @@ mod tests {
             actual_backend: "metal".to_owned(),
             snapshot_id: "snap-1".to_owned(),
             generation: 7,
+            compose_graph_sha256: None,
+            jev_head_sha256: None,
+            quant_codec: None,
+            abliteration_patch_sha256: None,
         };
         let mut obs = TensvodeObservedBinding {
             model: req.model.clone(),
@@ -1382,6 +1399,10 @@ mod tests {
             actual_backend: "metal".to_owned(),
             snapshot_id: "snap-1".to_owned(),
             generation: 7,
+            compose_graph_sha256: None,
+            jev_head_sha256: None,
+            quant_codec: None,
+            abliteration_patch_sha256: None,
         };
         assert_eq!(
             verify_tensvode_request_binding(&req, &obs, &j1)

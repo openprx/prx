@@ -60,6 +60,8 @@ pub enum DecisionAdapterKind {
     TypeSafe,
     /// The hosted OpenRouter decision adapter.
     OpenRouter,
+    /// The Tensvode JEV System-1 `/v1/decisions` adapter (loopback or remote).
+    Tensvode,
 }
 
 impl DecisionAdapterKind {
@@ -80,9 +82,11 @@ pub fn decision_adapter(provider: &ProviderId) -> Option<DecisionAdapterKind> {
         ProviderNamespace::DecisionService => {
             (provider.as_str() == "decision:typesafe").then_some(DecisionAdapterKind::TypeSafe)
         }
-        ProviderNamespace::Catalog => {
-            (provider.catalog_name() == Some("openrouter")).then_some(DecisionAdapterKind::OpenRouter)
-        }
+        ProviderNamespace::Catalog => match provider.catalog_name() {
+            Some("openrouter") => Some(DecisionAdapterKind::OpenRouter),
+            Some("tensvode") => Some(DecisionAdapterKind::Tensvode),
+            _ => None,
+        },
         ProviderNamespace::AnthropicCustom | ProviderNamespace::Wasm | ProviderNamespace::Unknown => None,
     }
 }

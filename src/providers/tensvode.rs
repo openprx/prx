@@ -41,7 +41,7 @@ pub enum TensvodeProbeKind {
 }
 
 /// Caller-declared J1 identity contract expected from a Tensvode endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TensvodeExpectedIdentity {
     pub run_id: String,
     pub endpoint: String,
@@ -54,16 +54,26 @@ pub struct TensvodeExpectedIdentity {
     pub expected_tokenizer_sha256: Option<String>,
     #[serde(default)]
     pub expected_template_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_graph_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jev_head_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abliteration_patch_sha256: Option<String>,
     #[serde(default)]
     pub allow_demo_model: bool,
     #[serde(default)]
     pub require_tool_call_probe: bool,
     #[serde(default)]
     pub require_semantic_probe: bool,
+    #[serde(default)]
+    pub require_decision_probe: bool,
 }
 
 /// Model identity metadata observed live from Tensvode `/health` and `/v1/models`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TensvodeObservedIdentity {
     pub model_id: String,
     #[serde(default)]
@@ -76,6 +86,14 @@ pub struct TensvodeObservedIdentity {
     pub tokenizer_sha256: Option<String>,
     #[serde(default)]
     pub template_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_graph_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jev_head_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abliteration_patch_sha256: Option<String>,
     #[serde(default)]
     pub quantization: Option<String>,
     #[serde(default)]
@@ -95,6 +113,8 @@ pub struct TensvodeJ1Receipt {
     pub model_discovery_ok: bool,
     pub semantic_probe_ok: Option<bool>,
     pub tool_call_probe_ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_probe_ok: Option<bool>,
     pub formal_scoring_allowed: bool,
     pub failure_reasons: Vec<String>,
     pub checked_at: String,
@@ -139,6 +159,13 @@ pub fn tensvode_chat_completions_url(endpoint: &str) -> Option<String> {
     endpoint_url(&base_v1, "/chat/completions")
 }
 
+/// Derive the `<base_v1>/decisions` URL for a Tensvode System-1 decision endpoint.
+#[must_use]
+pub fn tensvode_decisions_url(endpoint: &str) -> Option<String> {
+    let base_v1 = normalize_tensvode_base_url(endpoint);
+    endpoint_url(&base_v1, "/decisions")
+}
+
 #[derive(Debug, Default)]
 struct ParsedMetadata {
     model_id: Option<String>,
@@ -147,6 +174,10 @@ struct ParsedMetadata {
     adapter_sha256: Option<String>,
     tokenizer_sha256: Option<String>,
     template_sha256: Option<String>,
+    compose_graph_sha256: Option<String>,
+    jev_head_sha256: Option<String>,
+    quant_codec: Option<String>,
+    abliteration_patch_sha256: Option<String>,
     quantization: Option<String>,
     context_length: Option<u64>,
     is_demo_model: Option<bool>,
@@ -196,6 +227,10 @@ fn parse_metadata(value: &Value) -> ParsedMetadata {
         adapter_sha256: nested_str(value, &["adapter_sha256", "lora_sha256"]).map(ToOwned::to_owned),
         tokenizer_sha256: nested_str(value, &["tokenizer_sha256"]).map(ToOwned::to_owned),
         template_sha256: nested_str(value, &["template_sha256", "chat_template_sha256"]).map(ToOwned::to_owned),
+        compose_graph_sha256: nested_str(value, &["compose_graph_sha256"]).map(ToOwned::to_owned),
+        jev_head_sha256: nested_str(value, &["jev_head_sha256"]).map(ToOwned::to_owned),
+        quant_codec: nested_str(value, &["quant_codec", "quantization_codec"]).map(ToOwned::to_owned),
+        abliteration_patch_sha256: nested_str(value, &["abliteration_patch_sha256"]).map(ToOwned::to_owned),
         quantization: nested_str(value, &["quantization", "quant"]).map(ToOwned::to_owned),
         context_length: nested_u64(value, &["context_length", "max_context_length", "n_ctx"]),
         is_demo_model: nested_bool(value, &["is_demo_model", "demo_model", "is_tier0"]),
@@ -229,6 +264,28 @@ fn verify_expected_sha(
                 ));
             }
         }
+    }
+}
+
+fn verify_expected_codec(
+    field_name: &str,
+    expected: Option<&str>,
+    observed: Option<&str>,
+    failure_reasons: &mut Vec<String>,
+) {
+    let Some(expected_raw) = expected.map(str::trim).filter(|value| !value.is_empty()) else {
+        return;
+    };
+    match observed.map(str::trim).filter(|value| !value.is_empty()) {
+        None => failure_reasons.push(format!(
+            "{field_name}_mismatch: expected {expected_raw}, observed <missing>"
+        )),
+        Some(observed_raw) if !observed_raw.eq_ignore_ascii_case(expected_raw) => {
+            failure_reasons.push(format!(
+                "{field_name}_mismatch: expected {expected_raw}, observed {observed_raw}"
+            ));
+        }
+        Some(_) => {}
     }
 }
 
@@ -278,6 +335,12 @@ fn merge_observed_identity(
         adapter_sha256: model_meta.adapter_sha256.or(health.adapter_sha256),
         tokenizer_sha256: model_meta.tokenizer_sha256.or(health.tokenizer_sha256),
         template_sha256: model_meta.template_sha256.or(health.template_sha256),
+        compose_graph_sha256: model_meta.compose_graph_sha256.or(health.compose_graph_sha256),
+        jev_head_sha256: model_meta.jev_head_sha256.or(health.jev_head_sha256),
+        quant_codec: model_meta.quant_codec.or(health.quant_codec),
+        abliteration_patch_sha256: model_meta
+            .abliteration_patch_sha256
+            .or(health.abliteration_patch_sha256),
         quantization: model_meta.quantization.or(health.quantization),
         context_length: model_meta.context_length.or(health.context_length),
         is_demo_model,
@@ -432,6 +495,76 @@ async fn run_tool_call_probe(client: &reqwest::Client, chat_url: &str, model_id:
     }
 }
 
+async fn run_decision_probe(client: &reqwest::Client, decisions_url: &str, model_id: &str) -> Result<(), String> {
+    let body = json!({
+        "model": model_id,
+        "query_kind": "for_me",
+        "prompt": "Deterministic J1 System-1 decision probe: select whether this probe targets this endpoint.",
+        "options": ["yes", "no"],
+        "act_min_confidence": 0.5
+    });
+    let response = client
+        .post(decisions_url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|err| format!("transport error: {}", err.without_url()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    let payload: Value = response
+        .json()
+        .await
+        .map_err(|err| format!("invalid JSON response: {err}"))?;
+    if let Some(resp_model) = payload.get("model").and_then(Value::as_str)
+        && is_demo_or_tier0_identity(resp_model, None, None)
+    {
+        return Err(format!("decision response reported demo/tier0 model '{resp_model}'"));
+    }
+    let Some(probs_arr) = payload.get("probs").and_then(Value::as_array) else {
+        return Err("response missing 'probs' array".to_string());
+    };
+    if probs_arr.is_empty() {
+        return Err("response 'probs' array is empty".to_string());
+    }
+    let mut sum = 0.0_f64;
+    for item in probs_arr {
+        let Some(p) = item.as_f64() else {
+            return Err("response 'probs' contains non-numeric entry".to_string());
+        };
+        if !p.is_finite() || !(0.0..=1.0).contains(&p) {
+            return Err(format!("response 'probs' entry out of [0, 1]: {p}"));
+        }
+        sum += p;
+    }
+    if (sum - 1.0).abs() > 1e-3 {
+        return Err(format!("response 'probs' sum {sum:.6} deviates from 1.0 by > 1e-3"));
+    }
+    let Some(confidence) = payload.get("confidence").and_then(Value::as_f64) else {
+        return Err("response missing finite 'confidence'".to_string());
+    };
+    if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+        return Err(format!("response 'confidence' invalid: {confidence}"));
+    }
+    let Some(entropy_nats) = payload.get("entropy_nats").and_then(Value::as_f64) else {
+        return Err("response missing finite 'entropy_nats'".to_string());
+    };
+    if !entropy_nats.is_finite() || entropy_nats < 0.0 {
+        return Err(format!("response 'entropy_nats' invalid: {entropy_nats}"));
+    }
+    if payload.get("should_abstain").and_then(Value::as_bool).is_none() {
+        return Err("response missing boolean 'should_abstain'".to_string());
+    }
+    let Some(decision_ms) = payload.get("decision_ms").and_then(Value::as_f64) else {
+        return Err("response missing finite 'decision_ms'".to_string());
+    };
+    if !decision_ms.is_finite() || decision_ms < 0.0 {
+        return Err(format!("response 'decision_ms' invalid: {decision_ms}"));
+    }
+    Ok(())
+}
+
 /// Probe a Tensvode endpoint and emit a J1 identity receipt.
 ///
 /// - For [`TensvodeProbeKind::Liveness`], `formal_scoring_allowed` is ALWAYS `false`.
@@ -465,6 +598,7 @@ pub async fn probe_tensvode_j1(
             model_discovery_ok: false,
             semantic_probe_ok: None,
             tool_call_probe_ok: None,
+            decision_probe_ok: None,
             formal_scoring_allowed: false,
             failure_reasons,
             checked_at,
@@ -493,6 +627,7 @@ pub async fn probe_tensvode_j1(
                 model_discovery_ok: false,
                 semantic_probe_ok: None,
                 tool_call_probe_ok: None,
+                decision_probe_ok: None,
                 formal_scoring_allowed: false,
                 failure_reasons,
                 checked_at,
@@ -515,6 +650,7 @@ pub async fn probe_tensvode_j1(
             model_discovery_ok: false,
             semantic_probe_ok: None,
             tool_call_probe_ok: None,
+            decision_probe_ok: None,
             formal_scoring_allowed: false,
             failure_reasons,
             checked_at,
@@ -534,6 +670,7 @@ pub async fn probe_tensvode_j1(
                 model_discovery_ok: false,
                 semantic_probe_ok: None,
                 tool_call_probe_ok: None,
+                decision_probe_ok: None,
                 formal_scoring_allowed: false,
                 failure_reasons,
                 checked_at,
@@ -556,6 +693,7 @@ pub async fn probe_tensvode_j1(
             model_discovery_ok: false,
             semantic_probe_ok: None,
             tool_call_probe_ok: None,
+            decision_probe_ok: None,
             formal_scoring_allowed: false,
             failure_reasons,
             checked_at,
@@ -573,6 +711,7 @@ pub async fn probe_tensvode_j1(
             model_discovery_ok: false,
             semantic_probe_ok: None,
             tool_call_probe_ok: None,
+            decision_probe_ok: None,
             formal_scoring_allowed: false,
             failure_reasons,
             checked_at,
@@ -590,6 +729,7 @@ pub async fn probe_tensvode_j1(
             model_discovery_ok: false,
             semantic_probe_ok: None,
             tool_call_probe_ok: None,
+            decision_probe_ok: None,
             formal_scoring_allowed: false,
             failure_reasons,
             checked_at,
@@ -636,34 +776,77 @@ pub async fn probe_tensvode_j1(
         observed.template_sha256.as_deref(),
         &mut failure_reasons,
     );
+    verify_expected_sha(
+        "compose_graph_sha256",
+        expected.compose_graph_sha256.as_deref(),
+        observed.compose_graph_sha256.as_deref(),
+        &mut failure_reasons,
+    );
+    verify_expected_sha(
+        "jev_head_sha256",
+        expected.jev_head_sha256.as_deref(),
+        observed.jev_head_sha256.as_deref(),
+        &mut failure_reasons,
+    );
+    verify_expected_codec(
+        "quant_codec",
+        expected.quant_codec.as_deref(),
+        observed.quant_codec.as_deref(),
+        &mut failure_reasons,
+    );
+    verify_expected_sha(
+        "abliteration_patch_sha256",
+        expected.abliteration_patch_sha256.as_deref(),
+        observed.abliteration_patch_sha256.as_deref(),
+        &mut failure_reasons,
+    );
 
     let mut semantic_probe_ok = None;
     let mut tool_call_probe_ok = None;
+    let mut decision_probe_ok = None;
 
     if kind == TensvodeProbeKind::FormalEval && failure_reasons.is_empty() {
-        if let Some(chat_url) = tensvode_chat_completions_url(&raw_endpoint) {
-            if expected.require_semantic_probe {
-                match run_semantic_probe(client, &chat_url, &observed.model_id).await {
-                    Ok(()) => semantic_probe_ok = Some(true),
-                    Err(reason) => {
-                        semantic_probe_ok = Some(false);
-                        failure_reasons.push(format!("semantic_probe_failed: {reason}"));
+        if expected.require_semantic_probe || expected.require_tool_call_probe {
+            if let Some(chat_url) = tensvode_chat_completions_url(&raw_endpoint) {
+                if expected.require_semantic_probe {
+                    match run_semantic_probe(client, &chat_url, &observed.model_id).await {
+                        Ok(()) => semantic_probe_ok = Some(true),
+                        Err(reason) => {
+                            semantic_probe_ok = Some(false);
+                            failure_reasons.push(format!("semantic_probe_failed: {reason}"));
+                        }
                     }
                 }
-            }
-            if expected.require_tool_call_probe {
-                match run_tool_call_probe(client, &chat_url, &observed.model_id).await {
-                    Ok(()) => tool_call_probe_ok = Some(true),
-                    Err(reason) => {
-                        tool_call_probe_ok = Some(false);
-                        failure_reasons.push(format!("tool_call_probe_failed: {reason}"));
+                if expected.require_tool_call_probe {
+                    match run_tool_call_probe(client, &chat_url, &observed.model_id).await {
+                        Ok(()) => tool_call_probe_ok = Some(true),
+                        Err(reason) => {
+                            tool_call_probe_ok = Some(false);
+                            failure_reasons.push(format!("tool_call_probe_failed: {reason}"));
+                        }
                     }
                 }
+            } else {
+                failure_reasons.push(format!(
+                    "endpoint_unreachable: unable to construct chat completions URL for {redacted_endpoint}"
+                ));
             }
-        } else {
-            failure_reasons.push(format!(
-                "endpoint_unreachable: unable to construct chat completions URL for {redacted_endpoint}"
-            ));
+        }
+        if expected.require_decision_probe {
+            if let Some(decisions_url) = tensvode_decisions_url(&raw_endpoint) {
+                match run_decision_probe(client, &decisions_url, &observed.model_id).await {
+                    Ok(()) => decision_probe_ok = Some(true),
+                    Err(reason) => {
+                        decision_probe_ok = Some(false);
+                        failure_reasons.push(format!("decision_probe_failed: {reason}"));
+                    }
+                }
+            } else {
+                decision_probe_ok = Some(false);
+                failure_reasons.push(format!(
+                    "endpoint_unreachable: unable to construct decisions URL for {redacted_endpoint}"
+                ));
+            }
         }
     }
 
@@ -672,7 +855,8 @@ pub async fn probe_tensvode_j1(
         && !observed.is_demo_model
         && failure_reasons.is_empty()
         && (!expected.require_semantic_probe || semantic_probe_ok == Some(true))
-        && (!expected.require_tool_call_probe || tool_call_probe_ok == Some(true));
+        && (!expected.require_tool_call_probe || tool_call_probe_ok == Some(true))
+        && (!expected.require_decision_probe || decision_probe_ok == Some(true));
 
     TensvodeJ1Receipt {
         run_id: expected.run_id.clone(),
@@ -683,6 +867,7 @@ pub async fn probe_tensvode_j1(
         model_discovery_ok,
         semantic_probe_ok,
         tool_call_probe_ok,
+        decision_probe_ok,
         formal_scoring_allowed,
         failure_reasons,
         checked_at,
@@ -704,6 +889,14 @@ pub struct TensvodeRequestBinding {
     pub actual_backend: String,
     pub snapshot_id: String,
     pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_graph_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jev_head_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abliteration_patch_sha256: Option<String>,
 }
 
 /// Observed per-request Tensvode execution binding reported by `tv` / `tv-train` or HTTP response.
@@ -721,6 +914,14 @@ pub struct TensvodeObservedBinding {
     pub actual_backend: String,
     pub snapshot_id: String,
     pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_graph_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jev_head_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abliteration_patch_sha256: Option<String>,
 }
 
 /// Verified per-request binding receipt proving zero silent model, digest, backend, or generation drift.
@@ -738,6 +939,14 @@ pub struct TensvodeBindingReceipt {
     pub actual_backend: String,
     pub snapshot_id: String,
     pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_graph_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jev_head_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quant_codec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abliteration_patch_sha256: Option<String>,
     pub verified_at: String,
 }
 
@@ -878,6 +1087,72 @@ pub fn verify_tensvode_request_binding(
         ));
     }
 
+    // Optional Phase-1 extended identity checks (fail closed whenever an expected digest/codec is set).
+    let check_opt_sha =
+        |field: &str, exp: Option<&str>, obs: Option<&str>, j1_val: Option<&str>, out: &mut Vec<String>| {
+            let Some(exp_raw) = exp.map(str::trim).filter(|v| !v.is_empty()) else {
+                return;
+            };
+            let e = normalize_sha256(exp_raw);
+            if e.len() != 64 || !e.bytes().all(|b| b.is_ascii_hexdigit()) {
+                out.push(format!("{field}: invalid 64-char sha256 digest `{e}`"));
+                return;
+            }
+            match obs.map(str::trim).filter(|v| !v.is_empty()) {
+                Some(o_raw) if normalize_sha256(o_raw) == e => {}
+                Some(o_raw) => out.push(format!(
+                    "{field}: expected `{e}` != observed `{}`",
+                    normalize_sha256(o_raw)
+                )),
+                None => out.push(format!("{field}: expected `{e}` != observed `<missing>`")),
+            }
+            match j1_val.map(str::trim).filter(|v| !v.is_empty()) {
+                Some(j_raw) if normalize_sha256(j_raw) == e => {}
+                Some(j_raw) => out.push(format!(
+                    "j1.{field}: expected `{e}` != observed `{}`",
+                    normalize_sha256(j_raw)
+                )),
+                None => out.push(format!("j1.{field}: expected `{e}` != observed `<missing>`")),
+            }
+        };
+    check_opt_sha(
+        "compose_graph_sha256",
+        expected.compose_graph_sha256.as_deref(),
+        observed.compose_graph_sha256.as_deref(),
+        j1_obs.compose_graph_sha256.as_deref(),
+        &mut mismatches,
+    );
+    check_opt_sha(
+        "jev_head_sha256",
+        expected.jev_head_sha256.as_deref(),
+        observed.jev_head_sha256.as_deref(),
+        j1_obs.jev_head_sha256.as_deref(),
+        &mut mismatches,
+    );
+    check_opt_sha(
+        "abliteration_patch_sha256",
+        expected.abliteration_patch_sha256.as_deref(),
+        observed.abliteration_patch_sha256.as_deref(),
+        j1_obs.abliteration_patch_sha256.as_deref(),
+        &mut mismatches,
+    );
+    if let Some(exp_codec) = expected.quant_codec.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        match observed.quant_codec.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(o_codec) if o_codec.eq_ignore_ascii_case(exp_codec) => {}
+            Some(o_codec) => mismatches.push(format!("quant_codec: expected `{exp_codec}` != observed `{o_codec}`")),
+            None => mismatches.push(format!("quant_codec: expected `{exp_codec}` != observed `<missing>`")),
+        }
+        match j1_obs.quant_codec.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(j_codec) if j_codec.eq_ignore_ascii_case(exp_codec) => {}
+            Some(j_codec) => mismatches.push(format!(
+                "j1.quant_codec: expected `{exp_codec}` != observed `{j_codec}`"
+            )),
+            None => mismatches.push(format!(
+                "j1.quant_codec: expected `{exp_codec}` != observed `<missing>`"
+            )),
+        }
+    }
+
     if !mismatches.is_empty() {
         anyhow::bail!("BINDING_MISMATCH: {}", mismatches.join("; "));
     }
@@ -895,6 +1170,22 @@ pub fn verify_tensvode_request_binding(
         actual_backend: observed.actual_backend.clone(),
         snapshot_id: observed.snapshot_id.clone(),
         generation: observed.generation,
+        compose_graph_sha256: observed
+            .compose_graph_sha256
+            .as_deref()
+            .map(normalize_sha256)
+            .or_else(|| j1_obs.compose_graph_sha256.as_deref().map(normalize_sha256)),
+        jev_head_sha256: observed
+            .jev_head_sha256
+            .as_deref()
+            .map(normalize_sha256)
+            .or_else(|| j1_obs.jev_head_sha256.as_deref().map(normalize_sha256)),
+        quant_codec: observed.quant_codec.clone().or_else(|| j1_obs.quant_codec.clone()),
+        abliteration_patch_sha256: observed
+            .abliteration_patch_sha256
+            .as_deref()
+            .map(normalize_sha256)
+            .or_else(|| j1_obs.abliteration_patch_sha256.as_deref().map(normalize_sha256)),
         verified_at: chrono::Utc::now().to_rfc3339(),
     })
 }
@@ -1146,6 +1437,7 @@ mod tests {
                 allow_demo_model: false,
                 require_tool_call_probe: true,
                 require_semantic_probe: true,
+                ..Default::default()
             },
             TensvodeProbeKind::FormalEval,
         )
@@ -1163,6 +1455,7 @@ mod tests {
                 allow_demo_model: false,
                 require_tool_call_probe: true,
                 require_semantic_probe: true,
+                ..Default::default()
             },
             TensvodeProbeKind::FormalEval,
         )
@@ -1199,6 +1492,7 @@ mod tests {
                 allow_demo_model: false,
                 require_tool_call_probe: true,
                 require_semantic_probe: true,
+                ..Default::default()
             },
             TensvodeProbeKind::FormalEval,
         )
@@ -1256,6 +1550,7 @@ mod tests {
                 allow_demo_model: true,
                 require_tool_call_probe: true,
                 require_semantic_probe: true,
+                ..Default::default()
             },
             TensvodeProbeKind::FormalEval,
         )
@@ -1306,6 +1601,7 @@ mod tests {
                 allow_demo_model: false,
                 require_tool_call_probe: true,
                 require_semantic_probe: true,
+                ..Default::default()
             },
             TensvodeProbeKind::FormalEval,
         )
@@ -1349,6 +1645,7 @@ mod tests {
             allow_demo_model: false,
             require_tool_call_probe: true,
             require_semantic_probe: true,
+            ..Default::default()
         };
 
         let formal = probe_tensvode_j1(&client, &expected, TensvodeProbeKind::FormalEval).await;
@@ -1394,6 +1691,7 @@ mod tests {
                 allow_demo_model: false,
                 require_tool_call_probe: true,
                 require_semantic_probe: true,
+                ..Default::default()
             },
             TensvodeProbeKind::FormalEval,
         )
@@ -1438,6 +1736,7 @@ mod tests {
                 allow_demo_model: false,
                 require_tool_call_probe: false,
                 require_semantic_probe: false,
+                ..Default::default()
             },
             TensvodeProbeKind::FormalEval,
         )

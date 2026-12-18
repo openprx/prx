@@ -56,6 +56,8 @@ pub(crate) mod entrypoint_consistency_tests;
 #[cfg(test)]
 pub(crate) mod label_redaction_tests;
 #[cfg(test)]
+mod tensvode_phase1_tests;
+#[cfg(test)]
 pub(crate) mod test_fixture;
 #[cfg(test)]
 mod tool_dialect_config_tests;

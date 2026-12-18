@@ -35,6 +35,10 @@ use crate::self_system::evolution::tv_contracts::{
     TvEvidenceV1, TvRewardV1, TvSplitKind, TvSplitRegistryEntryV1, evaluate_reward_truth_v2_1,
     validate_split_registry_entries, validate_tv_evidence_v1, verify_split_registry_coverage,
 };
+pub use crate::self_system::evolution::tv_handoff::{
+    SCHEMA_TV_HANDOFF_V1, TvApprovedVariantEntry, TvHandoffKind, TvHandoffManifestV1, TvHandoffValidationReport,
+    parse_and_validate_tv_handoff_v1 as verify_unified_tv_handoff_v1, validate_tv_handoff_v1,
+};
 
 /// Canonical stage order of the 6-file TV-PRX contract chain.
 pub const CONTRACT_CHAIN_NAMES: [&str; 6] = ["component", "handoff", "recipe", "study", "receipt", "verdict"];

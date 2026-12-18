@@ -18,6 +18,8 @@ pub enum BackendKind {
     TypeSafe,
     /// The hosted OpenRouter Decisions adapter.
     OpenRouter,
+    /// The Tensvode JEV System-1 `/v1/decisions` adapter (loopback or remote).
+    Tensvode,
     /// The scripted test backend.
     #[cfg(any(test, feature = "test-mock"))]
     Mock,
@@ -32,6 +34,7 @@ impl BackendKind {
             Self::CompatibleHttp => "compatible_http",
             Self::TypeSafe => "typesafe",
             Self::OpenRouter => "openrouter",
+            Self::Tensvode => "tensvode",
             #[cfg(any(test, feature = "test-mock"))]
             Self::Mock => "mock",
         }
@@ -75,7 +78,12 @@ pub fn locality_of(kind: BackendKind, endpoint: &str) -> BackendLocality {
     match kind {
         BackendKind::Builtin => BackendLocality::Builtin,
         BackendKind::CompatibleHttp if is_literal_loopback(endpoint) => BackendLocality::Loopback,
-        BackendKind::CompatibleHttp | BackendKind::TypeSafe | BackendKind::OpenRouter => BackendLocality::Remote,
+        BackendKind::Tensvode if endpoint.trim().is_empty() || is_literal_loopback(endpoint) => {
+            BackendLocality::Loopback
+        }
+        BackendKind::CompatibleHttp | BackendKind::Tensvode | BackendKind::TypeSafe | BackendKind::OpenRouter => {
+            BackendLocality::Remote
+        }
         #[cfg(any(test, feature = "test-mock"))]
         BackendKind::Mock => BackendLocality::Builtin,
     }

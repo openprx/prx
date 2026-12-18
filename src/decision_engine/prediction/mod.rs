@@ -42,6 +42,7 @@ pub mod mock;
 pub mod openrouter;
 pub mod outbound;
 pub mod protocol;
+pub mod tensvode;
 pub mod typesafe;
 pub mod validate;
 pub mod wire;

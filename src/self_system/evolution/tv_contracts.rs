@@ -48,6 +48,11 @@ pub const SCHEMA_STEP_RECEIPT_V1: &str = "tv-step-receipt-v1";
 /// Reward truth-table rule version (`tv-reward-truth-v2.1`).
 pub const RULE_VERSION_REWARD_TRUTH_V2_1: &str = "tv-reward-truth-v2.1";
 
+pub use super::tv_handoff::{
+    SCHEMA_TV_HANDOFF_V1, TvApprovedVariantEntry, TvHandoffKind, TvHandoffManifestV1, TvHandoffValidationReport,
+    parse_and_validate_tv_handoff_v1, validate_tv_handoff_v1,
+};
+
 const MAX_JSON_NESTING_DEPTH: usize = 128;
 
 #[cfg(unix)]

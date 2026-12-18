@@ -41,7 +41,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
-use super::{openrouter, typesafe};
+use super::{openrouter, tensvode, typesafe};
 use crate::config::schema::decision_engine::{BackendKind, BackendLocality};
 use crate::cost::decision_attempt::BackendIdentity;
 use crate::cost::decision_attempt::error::{DecisionError, PolicyRule, RequestRule, ValidationRule};
@@ -90,6 +90,7 @@ enum Service {
     Compatible,
     TypeSafe,
     OpenRouter,
+    Tensvode,
 }
 
 impl Service {
@@ -98,6 +99,7 @@ impl Service {
             BackendKind::CompatibleHttp => Some(Self::Compatible),
             BackendKind::TypeSafe => Some(Self::TypeSafe),
             BackendKind::OpenRouter => Some(Self::OpenRouter),
+            BackendKind::Tensvode => Some(Self::Tensvode),
             BackendKind::Builtin => None,
             #[cfg(any(test, feature = "test-mock"))]
             BackendKind::Mock => None,
@@ -110,6 +112,7 @@ impl Service {
             Self::Compatible => CompatibleHttpBackend::NAME,
             Self::TypeSafe => typesafe::NAME,
             Self::OpenRouter => openrouter::NAME,
+            Self::Tensvode => tensvode::NAME,
         }
     }
 
@@ -120,6 +123,7 @@ impl Service {
             Self::Compatible => None,
             Self::TypeSafe => Some(typesafe::DEFAULT_BASE),
             Self::OpenRouter => Some(openrouter::DEFAULT_BASE),
+            Self::Tensvode => Some(tensvode::DEFAULT_BASE),
         }
     }
 
@@ -128,6 +132,7 @@ impl Service {
             Self::Compatible => ROUTE,
             Self::TypeSafe => typesafe::ROUTE,
             Self::OpenRouter => openrouter::ROUTE,
+            Self::Tensvode => tensvode::ROUTE,
         }
     }
 
@@ -135,7 +140,7 @@ impl Service {
     /// puts it in the body.
     const fn request_id_header(self) -> Option<&'static str> {
         match self {
-            Self::Compatible => Some(REQUEST_ID_HEADER),
+            Self::Compatible | Self::Tensvode => Some(REQUEST_ID_HEADER),
             Self::TypeSafe => Some(typesafe::REQUEST_ID_HEADER),
             Self::OpenRouter => None,
         }
@@ -202,8 +207,8 @@ fn base_url(service: Service, endpoint: &str) -> &str {
 /// endpoint's path as written: only the route itself is not doubled.
 fn route_url(endpoint: &str, route: &str) -> String {
     let base = endpoint.trim().trim_end_matches('/');
-    let base = if route == ROUTE {
-        base.strip_suffix(ROUTE)
+    let base = if route == ROUTE || route == tensvode::ROUTE {
+        base.strip_suffix(route)
             .or_else(|| base.strip_suffix("/v1"))
             .unwrap_or(base)
     } else {
@@ -345,6 +350,7 @@ impl CompatibleHttpBackend {
 
     async fn attempt(
         &self,
+        request: &DecisionRequest,
         codec: &SystemOneCodec<'_>,
         body: &GuardedBody,
         deadline: Instant,
@@ -421,7 +427,9 @@ impl CompatibleHttpBackend {
             );
             let error = match self.service {
                 Service::OpenRouter => openrouter::status_class(status.as_u16(), retry_after_ms),
-                Service::Compatible | Service::TypeSafe => status_class(status.as_u16(), retry_after_ms),
+                Service::Compatible | Service::TypeSafe | Service::Tensvode => {
+                    status_class(status.as_u16(), retry_after_ms)
+                }
             };
             return Err(Failure {
                 error,
@@ -461,6 +469,16 @@ impl CompatibleHttpBackend {
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let response = match self.service {
             Service::OpenRouter => openrouter::decode_response(codec, &bytes, elapsed_ms),
+            Service::Tensvode => tensvode::decode_system_one_response(
+                request,
+                codec,
+                &bytes,
+                ResponseEnvelope {
+                    backend: self.service.name(),
+                    provider_request_id: request_id.as_deref(),
+                    elapsed_ms,
+                },
+            ),
             Service::Compatible | Service::TypeSafe => codec.decode_response(
                 &bytes,
                 ResponseEnvelope {
@@ -519,6 +537,7 @@ impl DecisionBackend for CompatibleHttpBackend {
         loop {
             match self
                 .attempt(
+                    request,
                     &codec,
                     body,
                     deadline,
