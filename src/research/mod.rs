@@ -20,6 +20,9 @@ pub mod protocol;
 pub mod reporting;
 pub mod runner;
 pub mod sources;
+pub mod tv_tune_adapter;
+#[cfg(test)]
+mod tv_tune_adapter_tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
