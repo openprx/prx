@@ -14,15 +14,17 @@
 
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::research::BASELINE_CONTEXT_TOKENS;
 use crate::research::joint_regression::SixClocksBreakdown;
 
-use super::aura_protocol::OverlayAnnotation;
+use super::aura_protocol::{AuraEnvelope, AuraFramePayload, OverlayAnnotation, SCHEMA_AURA_COMPANION_V1};
 use super::contracts::{
     ActionRiskClass, ActorOrigin, ControlDispatcher, ControlSafetyMode, DispatchError, DispatchReceipt, EnvelopeFence,
     ProposedControlAction,
@@ -30,6 +32,7 @@ use super::contracts::{
 use super::perception::{AxPrivacyFilter, AxTreeDelta, AxTreeSnapshot, DirtyTileConfig, PerceptionPipeline};
 use super::safety::{ActionOutcome, PhysicalTakeoverDeadband, SkydiveSafetyController};
 use super::telemetry::{SixClocksSample, SixClocksTelemetryLogger};
+use super::tv_tcp::probe_tv_tcp_state_tick;
 
 /// Protocol version advertised during MCP `initialize`.
 pub const SKYDIVE_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -81,6 +84,22 @@ pub enum SkydiveCommands {
         /// Path to a Six-Clocks JSONL file emitted by `SixClocksTelemetryLogger`.
         #[arg(long)]
         path: PathBuf,
+    },
+    /// Probe a live `tv-tcp/v1` daemon with `SessionInit -> StateTick (0x11) -> JevPreJudge (0x12) + ActionStreamLine (0x13)`.
+    #[command(name = "probe-tv-tcp")]
+    ProbeTvTcp {
+        /// `host:port` of the local or tunneled `tv serve` TCP endpoint.
+        #[arg(long, default_value = "127.0.0.1:18080")]
+        addr: String,
+        /// Model ID passed in `SessionInit`.
+        #[arg(long, default_value = "qwen2.5-0.5b")]
+        model: String,
+        /// Monotonic `frame_rev` stamped into the `StateTick (0x11)` probe frame.
+        #[arg(long, default_value_t = 10)]
+        frame_rev: u64,
+        /// Socket read/write timeout in seconds.
+        #[arg(long, default_value_t = 10)]
+        timeout_secs: u64,
     },
     /// Print the active `PRX-Skydive` & `aura-companion/v1` safety contract summary as JSON.
     Status,
@@ -174,7 +193,8 @@ impl SkydiveEdgeSession {
             .as_ref()
             .and_then(|logger| logger.replay_summary().ok());
         json!({
-            "schema": super::aura_protocol::SCHEMA_AURA_COMPANION_V1,
+            "schema": SCHEMA_AURA_COMPANION_V1,
+            "baseline_context_tokens": BASELINE_CONTEXT_TOKENS,
             "mode": self.controller.mode(),
             "state": self.controller.state(),
             "current_frame_rev": self.controller.current_frame_rev(),
@@ -195,13 +215,46 @@ impl SkydiveEdgeSession {
             "notifications/initialized" => None,
             "ping" => id.map(|req_id| json!({"jsonrpc": "2.0", "id": req_id, "result": {}})),
             "initialize" => id.map(|req_id| {
+                let requested_baseline = params
+                    .get("baseline_context_tokens")
+                    .and_then(Value::as_u64)
+                    .or_else(|| {
+                        params
+                            .get("capabilities")
+                            .and_then(|c| c.get("experimental"))
+                            .and_then(|e| e.get(SCHEMA_AURA_COMPANION_V1))
+                            .and_then(|a| a.get("baseline_context_tokens"))
+                            .and_then(Value::as_u64)
+                    });
+                if let Some(actual) = requested_baseline
+                    && actual < BASELINE_CONTEXT_TOKENS
+                {
+                    return json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {
+                            "code": -32602,
+                            "message": format!(
+                                "baseline_context_tokens={actual} is below required 1M baseline ({BASELINE_CONTEXT_TOKENS})"
+                            )
+                        }
+                    });
+                }
                 json!({
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
                         "protocolVersion": SKYDIVE_MCP_PROTOCOL_VERSION,
                         "capabilities": {
-                            "tools": { "listChanged": false }
+                            "tools": { "listChanged": false },
+                            "experimental": {
+                                SCHEMA_AURA_COMPANION_V1: {
+                                    "schema": SCHEMA_AURA_COMPANION_V1,
+                                    "baseline_context_tokens": BASELINE_CONTEXT_TOKENS,
+                                    "exclude_from_capture_required": true,
+                                    "tv_tcp_v1_frames": ["0x11:state_tick", "0x12:jev_pre_judge", "0x13:action_stream_line"]
+                                }
+                            }
                         },
                         "serverInfo": {
                             "name": "prx-skydive-mcp",
@@ -265,6 +318,55 @@ impl SkydiveEdgeSession {
     fn dispatch_mcp_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
         match name {
             "desktop_observe" => {
+                // Optional validated `aura-companion/v1` envelope ingestion for direct Aura bridging.
+                if let Some(env_val) = args.get("aura_envelope") {
+                    let envelope: AuraEnvelope = serde_json::from_value(env_val.clone())
+                        .map_err(|e| format!("invalid aura_envelope payload: {e}"))?;
+                    envelope.validate().map_err(|e| e.to_string())?;
+                    match envelope.payload {
+                        AuraFramePayload::StateTickIngest {
+                            tick,
+                            app_bundle_id,
+                            window_title,
+                            secure_input_redacted,
+                        } => {
+                            self.controller.ingest_tick(&tick);
+                            return Ok(json!({
+                                "schema": envelope.schema,
+                                "session_key": envelope.session_key,
+                                "frame_rev": self.controller.current_frame_rev(),
+                                "state": self.controller.state(),
+                                "app_bundle_id": app_bundle_id,
+                                "window_title": window_title,
+                                "secure_input_redacted": secure_input_redacted,
+                            }));
+                        }
+                        AuraFramePayload::SessionHandshake {
+                            device_id,
+                            scopes,
+                            safety_mode,
+                            baseline_context_tokens,
+                        } => {
+                            return Ok(json!({
+                                "schema": envelope.schema,
+                                "session_key": envelope.session_key,
+                                "device_id": device_id,
+                                "scopes": scopes,
+                                "safety_mode": safety_mode,
+                                "baseline_context_tokens": baseline_context_tokens,
+                                "handshake_ok": true,
+                            }));
+                        }
+                        other => {
+                            return Ok(json!({
+                                "schema": envelope.schema,
+                                "session_key": envelope.session_key,
+                                "frame_rev": self.controller.current_frame_rev(),
+                                "validated_payload": other,
+                            }));
+                        }
+                    }
+                }
                 // Optional inline snapshot ingestion for companion/fixture bridges.
                 if let Some(snap_val) = args.get("snapshot") {
                     let snapshot: AxTreeSnapshot = serde_json::from_value(snap_val.clone())
@@ -558,6 +660,20 @@ pub fn handle_skydive_command(command: SkydiveCommands) -> Result<Option<String>
             let logger = SixClocksTelemetryLogger::new(path);
             let summary = logger.replay_summary()?;
             Ok(Some(serde_json::to_string_pretty(&summary)?))
+        }
+        SkydiveCommands::ProbeTvTcp {
+            addr,
+            model,
+            frame_rev,
+            timeout_secs,
+        } => {
+            let receipt = probe_tv_tcp_state_tick(
+                &addr,
+                &model,
+                frame_rev,
+                Duration::from_secs(timeout_secs.clamp(1, 120)),
+            )?;
+            Ok(Some(serde_json::to_string_pretty(&receipt)?))
         }
         SkydiveCommands::Status => {
             let payload = json!({

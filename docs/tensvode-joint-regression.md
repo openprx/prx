@@ -146,6 +146,9 @@ prx skydive mcp --mode dry-run --telemetry-path ./skydive-six-clocks.jsonl
 
 # Replay Six-Clocks JSONL telemetry into p50/p95/max summary JSON
 prx skydive replay-telemetry --path ./skydive-six-clocks.jsonl
+
+# Probe live tv-tcp/v1 StateTick (0x11) -> JevPreJudge (0x12) + ActionStreamLine (0x13) round-trip
+prx skydive probe-tv-tcp --addr 127.0.0.1:18080 --model qwen2.5-0.5b
 ```
 
 ### Safety Invariants

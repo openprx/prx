@@ -13,6 +13,7 @@ pub mod mcp_bridge;
 pub mod perception;
 pub mod safety;
 pub mod telemetry;
+pub mod tv_tcp;
 
 #[cfg(test)]
 mod edge_tests;
@@ -42,3 +43,7 @@ pub use safety::{
     KillSwitchReceipt, PhysicalInputEvent, PhysicalTakeoverDeadband, SkydiveRuntimeState, SkydiveSafetyController,
 };
 pub use telemetry::{SixClocksSample, SixClocksTelemetryLogger, SixClocksTelemetrySummary};
+pub use tv_tcp::{
+    MAX_TV_TCP_PAYLOAD_BYTES, TV_TCP_HEADER_BYTES, TV_TCP_MAGIC, TV_TCP_VERSION, TvTcpFrame, TvTcpFrameKind,
+    TvTcpHeader, TvTcpRoundTripReceipt, probe_tv_tcp_state_tick,
+};

@@ -378,3 +378,145 @@ fn skydive_stdio_mcp_bridge_enforces_fence_confirm_lock_and_kill_switch() {
     assert_eq!(session.controller().state(), SkydiveRuntimeState::Killed);
     assert_eq!(ActionRiskClass::Destructive, ActionRiskClass::Destructive);
 }
+
+#[test]
+fn skydive_mcp_enforces_1m_context_baseline_and_hud_capture_exclusion() {
+    let mut session = SkydiveEdgeSession::new(ControlSafetyMode::Drive, None, Box::new(AuditOnlyDispatcher));
+
+    // Sub-1M baseline on MCP initialize must fail closed with JSON-RPC -32602.
+    let bad_init = session
+        .handle_jsonrpc_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "baseline_context_tokens": 32_768 }
+        }))
+        .expect("test: initialize response");
+    assert_eq!(bad_init["error"]["code"], -32602);
+
+    // 1M baseline succeeds and advertises aura-companion/v1 capability.
+    let ok_init = session
+        .handle_jsonrpc_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": { "baseline_context_tokens": BASELINE_CONTEXT_TOKENS }
+        }))
+        .expect("test: initialize response");
+    assert_eq!(
+        ok_init["result"]["capabilities"]["experimental"][SCHEMA_AURA_COMPANION_V1]["baseline_context_tokens"],
+        BASELINE_CONTEXT_TOKENS
+    );
+
+    // HUD overlay with exclude_from_capture=false must be rejected fail-closed.
+    let bad_overlay = session
+        .handle_jsonrpc_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "overlay_annotate",
+                "arguments": {
+                    "exclude_from_capture": false,
+                    "annotations": []
+                }
+            }
+        }))
+        .expect("test: overlay response");
+    assert_eq!(bad_overlay["result"]["isError"], true);
+
+    // Valid aura-companion/v1 handshake envelope accepted through desktop_observe.
+    let hs_resp = session
+        .handle_jsonrpc_message(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "desktop_observe",
+                "arguments": {
+                    "aura_envelope": {
+                        "schema": SCHEMA_AURA_COMPANION_V1,
+                        "session_key": "aura_mobile_ios1_conv9",
+                        "client_kind": "ios",
+                        "frame_rev": 1,
+                        "sent_at_us": 1000,
+                        "payload": {
+                            "kind": "session_handshake",
+                            "device_id": "ios1",
+                            "scopes": ["voice", "skydive_observe"],
+                            "safety_mode": "drive",
+                            "baseline_context_tokens": BASELINE_CONTEXT_TOKENS
+                        }
+                    }
+                }
+            }
+        }))
+        .expect("test: handshake envelope response");
+    assert_eq!(hs_resp["result"]["isError"], false);
+    let body: Value =
+        serde_json::from_str(hs_resp["result"]["content"][0]["text"].as_str().expect("text")).expect("json");
+    assert_eq!(body["handshake_ok"], true);
+    assert_eq!(body["baseline_context_tokens"], BASELINE_CONTEXT_TOKENS);
+}
+
+#[test]
+fn tv_tcp_v1_header_codec_and_frame_round_trip() {
+    use crate::skydive::tv_tcp::{TV_TCP_VERSION, TvTcpFrame, TvTcpFrameKind, TvTcpHeader};
+
+    // Verify exact 24-byte wire encoding matching live tensvode `SessionReady` header.
+    let hdr = TvTcpHeader {
+        version: TV_TCP_VERSION,
+        kind: TvTcpFrameKind::SessionReady,
+        flags: 0,
+        codec_id: 0,
+        track_id: 0,
+        seq: 1,
+        payload_len: 0x01d7,
+        timestamp_us: 0,
+    };
+    let encoded = hdr.encode();
+    assert_eq!(hex::encode(encoded), "545601020000000000000001000001d70000000000000000");
+    let decoded = TvTcpHeader::decode(&encoded).expect("test: decode header");
+    assert_eq!(decoded, hdr);
+
+    // Invalid magic rejected fail-closed.
+    let mut bad = encoded;
+    bad[0] = b'X';
+    assert!(TvTcpHeader::decode(&bad).is_err());
+
+    // Round-trip StateTick (0x11) -> JevPreJudge (0x12) -> ActionStreamLine (0x13) frames.
+    let mut wire = Vec::new();
+    TvTcpFrame::write_to(
+        &mut wire,
+        TvTcpFrameKind::StateTick,
+        2,
+        1_000_000,
+        &json!({"frame_rev": 10, "zone_c_reset": true}),
+    )
+    .expect("test: write StateTick");
+    TvTcpFrame::write_to(
+        &mut wire,
+        TvTcpFrameKind::JevPreJudge,
+        3,
+        1_000_500,
+        &json!({"frame_rev": 10, "best_index": 0, "confidence": 0.91}),
+    )
+    .expect("test: write JevPreJudge");
+    TvTcpFrame::write_to(
+        &mut wire,
+        TvTcpFrameKind::ActionStreamLine,
+        4,
+        1_000_600,
+        &json!({"frame_rev": 10, "line": "ACT click:btn_save conf=0.910"}),
+    )
+    .expect("test: write ActionStreamLine");
+
+    let mut cursor = Cursor::new(wire);
+    let f1 = TvTcpFrame::read_from(&mut cursor).expect("test: read StateTick");
+    let f2 = TvTcpFrame::read_from(&mut cursor).expect("test: read JevPreJudge");
+    let f3 = TvTcpFrame::read_from(&mut cursor).expect("test: read ActionStreamLine");
+    assert_eq!(f1.header.kind, TvTcpFrameKind::StateTick);
+    assert_eq!(f2.header.kind, TvTcpFrameKind::JevPreJudge);
+    assert_eq!(f3.header.kind, TvTcpFrameKind::ActionStreamLine);
+    assert_eq!(f3.payload["line"], "ACT click:btn_save conf=0.910");
+}
