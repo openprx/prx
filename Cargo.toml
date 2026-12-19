@@ -165,8 +165,8 @@ rust-embed = "8.5" # compile-time Console dist and CLI locale embedding
 tempfile = "3.14" # isolated temporary directories and atomic files
 
 # Optional WebAssembly plugin runtime and SMTP/IMAP email channel crates
-wasmtime = { version = "50.0.2", optional = true, default-features = false, features = ["async", "component-model", "cranelift"] } # Wasmtime component host
-wasmtime-wasi = { version = "50.0.2", optional = true } # WASI Preview 2 host bindings
+wasmtime = { version = "50.0.5", optional = true, default-features = false, features = ["async", "component-model", "cranelift"] } # Wasmtime component host
+wasmtime-wasi = { version = "50.0.5", optional = true } # WASI Preview 2 host bindings
 lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport", "rustls-tls"] } # async rustls SMTP mailer
 mail-parser = "0.11.2" # RFC 5322 / MIME message parser
 async-imap = { version = "0.11", default-features = false, features = ["runtime-tokio"] } # Tokio IMAP client
