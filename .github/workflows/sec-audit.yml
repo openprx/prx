@@ -2,8 +2,8 @@
 name: Sec Audit # required exact workflow display name for release_gate.py
 
 on: # security pipeline triggers
-  push: # main branch landings touching code or dependency manifests
-    branches: ["main"] # production branch
+  push: # main and next branch landings touching code or dependency manifests
+    branches: ["main", "next"] # production and integration branches
     paths: ["Cargo.toml", "Cargo.lock", "src/**", "deny.toml", "rust-toolchain.toml", ".cargo/audit.toml", ".github/workflows/sec-audit.yml"]
   pull_request: # pull requests targeting main
     branches: ["main"] # target branch
@@ -73,6 +73,8 @@ jobs: # security verification jobs
         with: { toolchain: nightly, components: miri }
       - name: Restore Cargo target cache
         uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # rust-cache v2.7.8
+      - name: Ensure swap for hosted Miri runner
+        run: ./scripts/ci/ensure_hosted_swap.sh 24576
       # Full-crate Miri execution is blocked by FFI calls inside ring (`OPENSSL_cpuid_setup`)
       # and async/filesystem unit tests. Execute pure-computation slices (no FFI, tokio, or IO)
       # under strict provenance to verify Stacked Borrows and UTF-8 / chunking invariants.
@@ -98,6 +100,8 @@ jobs: # security verification jobs
         uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # rust-cache v2.7.8
       - name: Install locked cargo-llvm-cov
         run: cargo install cargo-llvm-cov --version 0.8.7 --locked
+      - name: Ensure swap for hosted coverage runner
+        run: ./scripts/ci/ensure_hosted_swap.sh 24576
       - name: Generate workspace LCOV report
         run: cargo llvm-cov --workspace --lcov --output-path coverage.lcov
 
@@ -134,5 +138,7 @@ jobs: # security verification jobs
         uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # rust-cache v2.7.8
       - name: Install locked cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Ensure swap for hosted fuzz runner
+        run: ./scripts/ci/ensure_hosted_swap.sh 24576
       - name: Fuzz JSON tool-call parser for 60 seconds
         run: cargo +nightly fuzz run parse_tool_call_json -- -max_total_time=60
