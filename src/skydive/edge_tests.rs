@@ -129,7 +129,7 @@ fn dirty_tile_tracker_and_perception_pipeline_emit_minimal_deltas() {
 
     // Same pixels produce zero dirty tiles.
     let second = tracker.diff_tiles(&[t0.clone(), t1]);
-    assert!(second.is_empty());
+    assert_eq!(second, Vec::new());
 
     // Changing only t1 emits exactly 1 dirty tile.
     let t1_mod = RawTileFrame {
@@ -332,7 +332,7 @@ fn skydive_stdio_mcp_bridge_enforces_fence_confirm_lock_and_kill_switch() {
         }),
     ];
 
-    let input = lines.iter().map(|v| format!("{v}\n")).collect::<Vec<_>>().join("");
+    let input: String = lines.iter().map(|v| format!("{v}\n")).collect();
     let mut reader = Cursor::new(input.into_bytes());
     let mut output = Vec::new();
     serve_stdio_loop(&mut session, &mut reader, &mut output).expect("test: stdio MCP loop");
