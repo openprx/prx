@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -7,11 +8,13 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
+use crate::config::Config;
+
 use super::tv_tune_adapter::{
-    TV_TUNE_ADAPTER_SCHEMA_V1, TV_TUNE_BASELINE_CONTEXT_TOKENS, TV_TUNE_EVENT_SCHEMA_V1, TvCandidateProposal,
-    TvTuneAdapter, TvTuneCommandSpec, TvTuneCompareRequest, TvTuneError, TvTuneEventV1, TvTuneExecOutput,
-    TvTuneExecutor, TvTuneExportRequest, TvTuneGovernancePolicy, TvTuneInspectRequest, TvTuneOperation,
-    TvTuneSessionCheckpoint, TvTuneStatusRequest, TvTuneSubmitRequest, load_tune_event_ledger,
+    ShellTvTuneExecutor, TV_TUNE_ADAPTER_SCHEMA_V1, TV_TUNE_BASELINE_CONTEXT_TOKENS, TV_TUNE_EVENT_SCHEMA_V1,
+    TvCandidateProposal, TvTuneAdapter, TvTuneCommandSpec, TvTuneCompareRequest, TvTuneError, TvTuneEventV1,
+    TvTuneExecOutput, TvTuneExecutor, TvTuneExportRequest, TvTuneGovernancePolicy, TvTuneInspectRequest,
+    TvTuneOperation, TvTuneSessionCheckpoint, TvTuneStatusRequest, TvTuneSubmitRequest, load_tune_event_ledger,
     tv_tune_operation_manifest,
 };
 
@@ -58,7 +61,7 @@ fn ok_json_output(value: &Value) -> TvTuneExecOutput {
 }
 
 #[test]
-fn u23_cross_repo_wire_parity_with_tensvode_prx_contract() {
+fn tv_tune_cross_repo_wire_parity_with_tensvode_prx_contract() {
     // Exact 4-field JSON produced by Tensvode `PrxCandidateProposal`.
     let tv_prop_json = r#"{
         "candidate_id": "io8",
@@ -73,7 +76,7 @@ fn u23_cross_repo_wire_parity_with_tensvode_prx_contract() {
     assert!(!parsed_prop.auto_activate);
     assert_eq!(parsed_prop.context_tokens, None);
 
-    // Exact `tv.tune.event.v1` JSON from `docs/prx_tune_contract.md`.
+    // Exact `tv.tune.event.v1` JSON from Tensvode `docs/prx_tune_contract.md`.
     let tv_event_json = r#"{
         "schema": "tv.tune.event.v1",
         "event_seq": 1,
@@ -140,16 +143,16 @@ fn u23_cross_repo_wire_parity_with_tensvode_prx_contract() {
 }
 
 #[tokio::test]
-async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
+async fn tv_tune_all_seven_bounded_operations_and_disconnect_durability() {
     let dir = tempdir().expect("test: tempdir");
     let executor = RecordingExecutor::default()
         .with_response(
             TvTuneOperation::Inspect,
             ok_json_output(&json!({
-                "experiment_id": "exp_prx_u23",
+                "experiment_id": "exp_prx_tune",
                 "active_lease": "gpu-group-0",
                 "context_length": TV_TUNE_BASELINE_CONTEXT_TOKENS,
-                "raw_evidence_paths": ["runs/exp_prx_u23/evidence.jsonl"]
+                "raw_evidence_paths": ["runs/exp_prx_tune/evidence.jsonl"]
             })),
         )
         .with_response(
@@ -172,15 +175,19 @@ async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
         .with_response(
             TvTuneOperation::Compare,
             ok_json_output(&json!({
-                "paired_log_speedup_mean": 0.142,
-                "bootstrap_ci_95": [0.081, 0.203],
+                "schema": "tv.tune.compare.v1",
+                "base": "base",
+                "candidate": "io8",
+                "archive_valid": true,
+                "production_authorized": false,
                 "cluster_count": 8
             })),
         )
         .with_response(
             TvTuneOperation::Export,
             ok_json_output(&json!({
-                "archive_path": "exports/exp_prx_u23_redacted.tar.zst",
+                "schema": "tv.tune.export.v1",
+                "archive_path": "exports/exp_prx_tune_redacted.tar.zst",
                 "redacted": true,
                 "checksums_sha256": { "summary.json": "abcd" }
             })),
@@ -188,7 +195,7 @@ async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
 
     let mut adapter = TvTuneAdapter::create(
         dir.path(),
-        "exp_prx_u23",
+        "exp_prx_tune",
         3,
         TvTuneGovernancePolicy::strict(),
         executor.clone(),
@@ -198,7 +205,7 @@ async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
     // 1. tune.inspect (read-only)
     let inspect = adapter
         .inspect(&TvTuneInspectRequest {
-            run_dir: "runs/exp_prx_u23".to_owned(),
+            run_dir: "runs/exp_prx_tune".to_owned(),
         })
         .await
         .expect("test: inspect");
@@ -249,7 +256,7 @@ async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
     // 4. tune.status (read-only)
     let status = adapter
         .status(&TvTuneStatusRequest {
-            run_dir: "runs/exp_prx_u23".to_owned(),
+            run_dir: "runs/exp_prx_tune".to_owned(),
         })
         .await
         .expect("test: status");
@@ -261,7 +268,8 @@ async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
     // 5. tune.compare (read-only)
     let cmp = adapter
         .compare(&TvTuneCompareRequest {
-            run_dir: "runs/exp_prx_u23".to_owned(),
+            run_dir: "runs/exp_prx_tune".to_owned(),
+            pair: "base,io8".to_owned(),
         })
         .await
         .expect("test: compare");
@@ -272,8 +280,8 @@ async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
     // 6. tune.export (read-only, mandatory --redact)
     let export = adapter
         .export(&TvTuneExportRequest {
-            run_dir: "runs/exp_prx_u23".to_owned(),
-            out_dir: "exports/exp_prx_u23".to_owned(),
+            run_dir: "runs/exp_prx_tune".to_owned(),
+            out_dir: "exports/exp_prx_tune".to_owned(),
             redact: true,
         })
         .await
@@ -301,7 +309,7 @@ async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
     assert_eq!(
         actual_argvs,
         vec![
-            vec!["bench", "tune", "status", "--run", "runs/exp_prx_u23", "--json"],
+            vec!["bench", "tune", "status", "--run", "runs/exp_prx_tune", "--json"],
             vec![
                 "bench",
                 "tune",
@@ -312,17 +320,25 @@ async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
                 "resident",
                 "--offline"
             ],
-            vec!["bench", "tune", "status", "--run", "runs/exp_prx_u23", "--json"],
-            vec!["bench", "tune", "compare", "--run", "runs/exp_prx_u23"],
+            vec!["bench", "tune", "status", "--run", "runs/exp_prx_tune", "--json"],
+            vec![
+                "bench",
+                "tune",
+                "compare",
+                "--run",
+                "runs/exp_prx_tune",
+                "--pair",
+                "base,io8"
+            ],
             vec![
                 "bench",
                 "tune",
                 "export",
                 "--run",
-                "runs/exp_prx_u23",
+                "runs/exp_prx_tune",
                 "--redact",
                 "--out",
-                "exports/exp_prx_u23"
+                "exports/exp_prx_tune"
             ],
         ]
     );
@@ -343,7 +359,7 @@ async fn u23_all_seven_bounded_operations_and_disconnect_durability() {
 }
 
 #[tokio::test]
-async fn u23_negative_controls_forbid_rule_mutation_auto_activate_and_low_context_atomically() {
+async fn tv_tune_negative_controls_forbid_rule_mutation_auto_activate_and_low_context_atomically() {
     // Weakened governance policies MUST fail closed.
     assert_eq!(
         TvTuneGovernancePolicy {
@@ -524,7 +540,7 @@ async fn u23_negative_controls_forbid_rule_mutation_auto_activate_and_low_contex
 }
 
 #[tokio::test]
-async fn u23_negative_controls_reject_unknown_ops_unsafe_cli_and_corrupted_checkpoints() {
+async fn tv_tune_negative_controls_reject_unknown_ops_unsafe_cli_and_corrupted_checkpoints() {
     let dir = tempdir().expect("test: tempdir");
     let executor = RecordingExecutor::default()
         .with_response(
@@ -581,7 +597,19 @@ async fn u23_negative_controls_reject_unknown_ops_unsafe_cli_and_corrupted_check
         .expect_err("test: redact=false forbidden");
     assert!(matches!(err, TvTuneError::UnsafeArgument { .. }));
 
-    // 3. Shell injection and forbidden governance-bypass CLI tokens rejected before executor runs.
+    // 3. Malformed compare pair rejected before executor runs.
+    for bad_pair in ["no_comma", ",cand", "base,", "a,b,c"] {
+        let err = adapter
+            .compare(&TvTuneCompareRequest {
+                run_dir: "runs/exp_sec_01".to_owned(),
+                pair: bad_pair.to_owned(),
+            })
+            .await
+            .expect_err("test: malformed compare pair must fail closed");
+        assert!(matches!(err, TvTuneError::UnsafeArgument { .. }));
+    }
+
+    // 4. Shell injection and forbidden governance-bypass CLI tokens rejected before executor runs.
     for bad_path in [
         "runs/exp; rm -rf /",
         "runs/$(whoami)",
@@ -599,17 +627,18 @@ async fn u23_negative_controls_reject_unknown_ops_unsafe_cli_and_corrupted_check
     }
     assert_eq!(executor.calls(), Vec::new());
 
-    // 4. Executor failures never return synthetic metrics or fake PASS.
+    // 5. Executor failures never return synthetic metrics or fake PASS.
     assert!(matches!(
         adapter
             .compare(&TvTuneCompareRequest {
-                run_dir: "runs/exp_sec_01".to_owned()
+                run_dir: "runs/exp_sec_01".to_owned(),
+                pair: "base,cand".to_owned(),
             })
             .await,
         Err(TvTuneError::ExecutorFailed { .. })
     ));
 
-    // 5. Sub-1M context reported by backend fails closed on tune.inspect.
+    // 6. Sub-1M context reported by backend fails closed on tune.inspect.
     assert!(matches!(
         adapter
             .inspect(&TvTuneInspectRequest {
@@ -619,7 +648,7 @@ async fn u23_negative_controls_reject_unknown_ops_unsafe_cli_and_corrupted_check
         Err(TvTuneError::ContextBaselineViolation { observed: 4096, .. })
     ));
 
-    // 6. Duplicate JSON keys in executor stdout fail closed.
+    // 7. Duplicate JSON keys in executor stdout fail closed.
     assert!(matches!(
         adapter
             .status(&TvTuneStatusRequest {
@@ -629,7 +658,7 @@ async fn u23_negative_controls_reject_unknown_ops_unsafe_cli_and_corrupted_check
         Err(TvTuneError::ExecutorFailed { .. })
     ));
 
-    // 7. Corrupted / duplicate-key checkpoint on disk fails closed on open_existing (never silently resets).
+    // 8. Corrupted / duplicate-key checkpoint on disk fails closed on open_existing (never silently resets).
     fs::write(
         adapter.checkpoint_path(),
         r#"{"experiment_id":"a","experiment_id":"b"}"#,
@@ -645,4 +674,368 @@ async fn u23_negative_controls_reject_unknown_ops_unsafe_cli_and_corrupted_check
         TvTuneAdapter::open_existing(dir.path(), TvTuneGovernancePolicy::strict(), executor),
         Err(TvTuneError::ArtifactCorrupted { .. })
     ));
+}
+
+#[tokio::test]
+#[ignore = "requires local tensvode tv binary via PRX_TV_BINARY"]
+async fn live_tensvode_binary_tune_and_math_contract_with_negative_controls() {
+    let tv_bin = std::env::var("PRX_TV_BINARY").expect("PRX_TV_BINARY must point to a real tensvode `tv` executable");
+    assert!(
+        Path::new(&tv_bin).is_file(),
+        "PRX_TV_BINARY does not exist on disk: {tv_bin}"
+    );
+
+    let root = tempdir().expect("test: tempdir");
+    let state_dir = root.path().join("prx_state");
+    let run_dir = root.path().join("tv_run");
+    let export_dir = root.path().join("tv_export");
+    let model_manifest = root.path().join("model_manifest.json");
+    let workload_cases = root.path().join("workload_cases.jsonl");
+    let spec_ok_path = root.path().join("spec_ok.json");
+    let spec_bad_auto_path = root.path().join("spec_bad_auto_activate.json");
+
+    fs::write(&model_manifest, r#"{"model":"qwen4","shards":["model.safetensors"]}"#)
+        .expect("test: write model manifest");
+    fs::write(&workload_cases, "{\"cluster_id\":\"c00\",\"prompt\":\"hello\"}\n").expect("test: write workload cases");
+
+    let build_spec = |auto_activate: bool| {
+        json!({
+            "schema": "tv.tune.experiment.v1",
+            "id": "exp_live_cross_repo_01",
+            "model": {
+                "family": "qwen4",
+                "format": "hf",
+                "manifest": model_manifest.display().to_string()
+            },
+            "device": {
+                "backend": "cpu",
+                "count": 1,
+                "batch": 1
+            },
+            "workload": {
+                "cases": workload_cases.display().to_string(),
+                "context_tokens": [1_048_576],
+                "decode": "greedy",
+                "temperature": 0.0,
+                "cache": "cold",
+                "max_new_tokens": 16
+            },
+            "mode": "exact",
+            "base": { "id": "base", "tile": 64 },
+            "candidates": [
+                { "id": "cand_a", "tile": 128 }
+            ],
+            "budget": {
+                "max_jobs": 2,
+                "wall_seconds": 120,
+                "gpu_seconds": 0,
+                "max_external_usd": 0.0
+            },
+            "policy": {
+                "allow_fallback": false,
+                "allow_generated_code": false,
+                "auto_activate": auto_activate
+            }
+        })
+    };
+    fs::write(
+        &spec_ok_path,
+        serde_json::to_vec_pretty(&build_spec(false)).expect("test: serialize ok spec"),
+    )
+    .expect("test: write ok spec");
+    fs::write(
+        &spec_bad_auto_path,
+        serde_json::to_vec_pretty(&build_spec(true)).expect("test: serialize bad spec"),
+    )
+    .expect("test: write bad spec");
+
+    let executor = ShellTvTuneExecutor::new(Config::default(), &tv_bin, root.path(), None)
+        .expect("test: build ShellTvTuneExecutor");
+
+    // 1. Negative control on real `tv bench tune plan`: auto_activate=true MUST fail closed.
+    let bad_plan_err = executor
+        .run_control_plane_json(
+            &[
+                "bench".to_owned(),
+                "tune".to_owned(),
+                "plan".to_owned(),
+                "--spec".to_owned(),
+                spec_bad_auto_path.display().to_string(),
+                "--out".to_owned(),
+                root.path().join("bad_out").display().to_string(),
+            ],
+            30,
+        )
+        .await
+        .expect_err("test: real tv binary must reject policy.auto_activate=true");
+    assert!(matches!(bad_plan_err, TvTuneError::ExecutorFailed { .. }));
+
+    // 2. Real `tv bench tune plan` with auto_activate=false succeeds and emits plan.json + manifest.json.
+    let plan_val = executor
+        .run_control_plane_json(
+            &[
+                "bench".to_owned(),
+                "tune".to_owned(),
+                "plan".to_owned(),
+                "--spec".to_owned(),
+                spec_ok_path.display().to_string(),
+                "--out".to_owned(),
+                run_dir.display().to_string(),
+            ],
+            30,
+        )
+        .await
+        .expect("test: real tv bench tune plan must succeed");
+    assert_eq!(plan_val.get("schema").and_then(Value::as_str), Some("tv.tune.plan.v1"));
+    assert_eq!(plan_val.get("auto_activate").and_then(Value::as_bool), Some(false));
+    let plan_json_path = run_dir.join("plan.json");
+    let manifest_json_path = run_dir.join("manifest.json");
+    assert!(plan_json_path.is_file());
+    assert!(manifest_json_path.is_file());
+
+    // 3. Full PRX TvTuneAdapter lifecycle against real `tv` binary (non-GPU offline screening).
+    let mut adapter = TvTuneAdapter::create(
+        &state_dir,
+        "exp_live_cross_repo_01",
+        2,
+        TvTuneGovernancePolicy::strict(),
+        executor.clone(),
+    )
+    .expect("test: create live adapter");
+
+    let prop_ev = adapter
+        .propose(&TvCandidateProposal {
+            candidate_id: "cand_a".to_owned(),
+            candidate_digest: "sha256_cand_a_live".to_owned(),
+            attempts_to_modify_acceptance_rules: false,
+            requests_auto_release: false,
+            auto_activate: false,
+            context_tokens: Some(TV_TUNE_BASELINE_CONTEXT_TOKENS),
+        })
+        .expect("test: propose cand_a");
+    assert_eq!(prop_ev.event_seq, 1);
+
+    let submit_rcpt = adapter
+        .submit(&TvTuneSubmitRequest {
+            candidate_id: "cand_a".to_owned(),
+            candidate_digest: "sha256_cand_a_live".to_owned(),
+            plan_path: plan_json_path.display().to_string(),
+            device_group_lease: "cpu:0".to_owned(),
+            max_wall_secs: 60,
+            max_trials: 1,
+            mode: "resident".to_owned(),
+            offline: true,
+            auto_activate: false,
+            attempts_to_modify_acceptance_rules: false,
+            requests_auto_release: false,
+            context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+        })
+        .await
+        .expect("test: real tv bench tune run --mode resident --offline");
+    assert_eq!(submit_rcpt.event.event_seq, 2);
+    assert!(!submit_rcpt.auto_activate);
+    assert_eq!(
+        submit_rcpt.tv_payload.get("schema").and_then(Value::as_str),
+        Some("tv.tune.decision.v1")
+    );
+    assert_eq!(
+        submit_rcpt
+            .tv_payload
+            .get("verdict_flags")
+            .and_then(|v| v.get("production_authorized"))
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+
+    let inspect_rcpt = adapter
+        .inspect(&TvTuneInspectRequest {
+            run_dir: run_dir.display().to_string(),
+        })
+        .await
+        .expect("test: live tune.inspect");
+    assert_eq!(
+        inspect_rcpt.tv_payload.get("experiment_id").and_then(Value::as_str),
+        Some("exp_live_cross_repo_01")
+    );
+
+    let status_rcpt = adapter
+        .status(&TvTuneStatusRequest {
+            run_dir: run_dir.display().to_string(),
+        })
+        .await
+        .expect("test: live tune.status");
+    assert_eq!(status_rcpt.checkpoint_count, 2);
+    assert_eq!(status_rcpt.latest_event_seq, 2);
+
+    let compare_rcpt = adapter
+        .compare(&TvTuneCompareRequest {
+            run_dir: run_dir.display().to_string(),
+            pair: "base,cand_a".to_owned(),
+        })
+        .await
+        .expect("test: live tune.compare");
+    assert_eq!(
+        compare_rcpt.tv_payload.get("schema").and_then(Value::as_str),
+        Some("tv.tune.compare.v1")
+    );
+    assert_eq!(
+        compare_rcpt.tv_payload.get("archive_valid").and_then(Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        compare_rcpt
+            .tv_payload
+            .get("production_authorized")
+            .and_then(Value::as_bool),
+        Some(false)
+    );
+
+    let export_rcpt = adapter
+        .export(&TvTuneExportRequest {
+            run_dir: run_dir.display().to_string(),
+            out_dir: export_dir.display().to_string(),
+            redact: true,
+        })
+        .await
+        .expect("test: live tune.export");
+    assert!(export_rcpt.redacted);
+    assert_eq!(
+        export_rcpt.tv_payload.get("schema").and_then(Value::as_str),
+        Some("tv.tune.export.v1")
+    );
+
+    // 4. Hard negative controls against real binary with ZERO state mutation verification.
+    let ckpt_before = adapter.checkpoint().clone();
+    let disk_before = fs::read_to_string(adapter.checkpoint_path()).expect("test: read ckpt");
+
+    // 4a. Forbidden CLI flags rejected before invoking `tv`.
+    let flag_err = adapter
+        .inspect(&TvTuneInspectRequest {
+            run_dir: format!("{} --auto-activate", run_dir.display()),
+        })
+        .await
+        .expect_err("test: forbidden CLI flag rejected");
+    assert!(matches!(flag_err, TvTuneError::UnsafeArgument { .. }));
+
+    // 4b. Unproposed/tampered candidate digest rejected with zero state mutation.
+    let unproposed_err = adapter
+        .submit(&TvTuneSubmitRequest {
+            candidate_id: "cand_tampered".to_owned(),
+            candidate_digest: "sha256_unregistered".to_owned(),
+            plan_path: plan_json_path.display().to_string(),
+            device_group_lease: "cpu:0".to_owned(),
+            max_wall_secs: 60,
+            max_trials: 1,
+            mode: "resident".to_owned(),
+            offline: true,
+            auto_activate: false,
+            attempts_to_modify_acceptance_rules: false,
+            requests_auto_release: false,
+            context_tokens: TV_TUNE_BASELINE_CONTEXT_TOKENS,
+        })
+        .await
+        .expect_err("test: unproposed candidate must fail closed");
+    assert!(matches!(unproposed_err, TvTuneError::InvalidConfig { .. }));
+
+    // 4c. Tamper 1 byte in manifest.json -> real `tv bench tune compare` MUST fail closed!
+    let orig_manifest = fs::read_to_string(&manifest_json_path).expect("test: read manifest.json");
+    let tampered_manifest = orig_manifest.replacen("qwen4", "qwen5", 1);
+    assert_ne!(orig_manifest, tampered_manifest);
+    fs::write(&manifest_json_path, &tampered_manifest).expect("test: write tampered manifest");
+    let tamper_err = adapter
+        .compare(&TvTuneCompareRequest {
+            run_dir: run_dir.display().to_string(),
+            pair: "base,cand_a".to_owned(),
+        })
+        .await
+        .expect_err("test: tampered manifest must fail closed in real tv bench tune compare");
+    assert!(matches!(tamper_err, TvTuneError::ExecutorFailed { .. }));
+
+    // Checkpoint in memory and on disk MUST be bit-identical after every negative control.
+    assert_eq!(adapter.checkpoint(), &ckpt_before);
+    assert_eq!(
+        fs::read_to_string(adapter.checkpoint_path()).expect("test: read ckpt"),
+        disk_before
+    );
+
+    // 5. Real `tv bench math plan` and `tv bench math report` (non-GPU, zero device allocation).
+    if let Ok(registry_dir) = std::env::var("PRX_TV_MATH_REGISTRY") {
+        let math_plan_out = root.path().join("math_plan.json");
+        let math_plan = executor
+            .run_control_plane_json(
+                &[
+                    "bench".to_owned(),
+                    "math".to_owned(),
+                    "plan".to_owned(),
+                    "--registry".to_owned(),
+                    registry_dir,
+                    "--out".to_owned(),
+                    math_plan_out.display().to_string(),
+                ],
+                30,
+            )
+            .await
+            .expect("test: real tv bench math plan");
+        assert_eq!(math_plan.get("schema").and_then(Value::as_str), Some("tv.math.plan.v1"));
+        assert_eq!(math_plan.get("allocates_devices").and_then(Value::as_bool), Some(false));
+        assert_eq!(
+            math_plan.get("required_dev_tasks_for_f01").and_then(Value::as_u64),
+            Some(86)
+        );
+
+        let freeze_path = root.path().join("math_freeze.json");
+        let runs_dir = root.path().join("math_runs");
+        fs::create_dir_all(&runs_dir).expect("test: create math_runs dir");
+        fs::write(
+            &freeze_path,
+            serde_json::to_vec_pretty(&json!({
+                "schema": "tv.math.freeze.v1",
+                "freeze_id": "F01-PRX-CROSS-REPO-CHECK",
+                "source_commit": "c51797e8",
+                "lockfile_sha256": "a".repeat(64),
+                "f01_frozen": false,
+                "merged_dev_tasks": {},
+                "budget": {
+                    "max_jobs": 4,
+                    "wall_seconds": 600,
+                    "max_external_usd": 0.0
+                }
+            }))
+            .expect("test: serialize math freeze"),
+        )
+        .expect("test: write math freeze");
+
+        let math_report = executor
+            .run_control_plane_json(
+                &[
+                    "bench".to_owned(),
+                    "math".to_owned(),
+                    "report".to_owned(),
+                    "--freeze".to_owned(),
+                    freeze_path.display().to_string(),
+                    "--runs".to_owned(),
+                    runs_dir.display().to_string(),
+                ],
+                30,
+            )
+            .await
+            .expect("test: real tv bench math report");
+        assert_eq!(
+            math_report
+                .get("node_states")
+                .and_then(|n| n.get("V01"))
+                .and_then(Value::as_str),
+            Some("NOT_RUN")
+        );
+    }
+
+    // 6. Cancel and independent disconnect reload.
+    let cancel_ev = adapter.cancel("cross-repo test complete").expect("test: cancel");
+    assert_eq!(cancel_ev.event_seq, 3);
+    drop(adapter);
+
+    let reloaded = TvTuneAdapter::open_existing(&state_dir, TvTuneGovernancePolicy::strict(), executor)
+        .expect("test: reload durable checkpoint");
+    assert_eq!(reloaded.checkpoint().checkpoint_count, 3);
+    assert!(reloaded.checkpoint().cancelled);
 }

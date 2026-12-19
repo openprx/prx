@@ -1,4 +1,4 @@
-//! Versioned PRX <-> Tensvode single-stream autotune adapter (`U23`, `tv.tune.event.v1`).
+//! Versioned PRX <-> Tensvode single-stream autotune adapter (`tv.tune.event.v1`).
 //!
 //! Bridges PRX task orchestrators to Tensvode's bounded tuning interface
 //! (`tune.inspect`, `tune.propose`, `tune.submit`, `tune.status`, `tune.cancel`,
@@ -26,7 +26,7 @@ use crate::research::{BASELINE_CONTEXT_TOKENS, ensure_private_dir, sha256_hex, w
 use crate::runtime::shell_process::{ShellProcessAdapter, ShellProcessRequest};
 use crate::self_system::evolution::tv_contracts::verify_no_duplicate_json_keys;
 
-/// Canonical wire schema identifier matching Tensvode `cli/cli-bench/src/prx_contract.rs` (`U23`).
+/// Canonical wire schema identifier matching Tensvode `cli/cli-bench/src/prx_contract.rs`.
 pub const TV_TUNE_EVENT_SCHEMA_V1: &str = "tv.tune.event.v1";
 
 /// Versioned PRX adapter envelope schema identifier.
@@ -53,7 +53,7 @@ const FORBIDDEN_CLI_TOKENS: &[&str] = &[
     "--no-redact",
 ];
 
-/// Seven strictly bounded operations exposed by the `tv.tune.event.v1` contract (`U23`).
+/// Seven strictly bounded operations exposed by the `tv.tune.event.v1` contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TvTuneOperation {
     #[serde(rename = "tune.inspect")]
@@ -388,11 +388,12 @@ pub struct TvTuneCancelRequest {
     pub reason: String,
 }
 
-/// Request for `tune.compare` (`tv bench tune compare --run <dir>`).
+/// Request for `tune.compare` (`tv bench tune compare --run <dir> --pair <base,candidate>`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TvTuneCompareRequest {
     pub run_dir: String,
+    pub pair: String,
 }
 
 /// Request for `tune.export` (`tv bench tune export --run <dir> --redact --out <dir>`).
@@ -514,6 +515,23 @@ impl ShellTvTuneExecutor {
             workspace_dir: workspace_dir.into(),
             cancellation,
         })
+    }
+
+    /// Execute a read-only / non-GPU control-plane `tv` command (`tv bench tune plan`,
+    /// `tv bench math plan`, `tv bench math report`) and strictly parse its JSON object stdout.
+    pub async fn run_control_plane_json(&self, argv: &[String], timeout_secs: u64) -> Result<Value, TvTuneError> {
+        if argv.is_empty() {
+            return Err(TvTuneError::InvalidConfig {
+                detail: "control-plane argv must be non-empty".to_owned(),
+            });
+        }
+        let spec = TvTuneCommandSpec {
+            operation: TvTuneOperation::Inspect,
+            argv: argv.to_vec(),
+            timeout_secs: timeout_secs.max(1),
+        };
+        let out = self.run_command(&spec).await?;
+        parse_strict_executor_json("control_plane", &out)
     }
 }
 
@@ -800,7 +818,13 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
         };
         let tv_payload = self.run_and_parse_json(&spec).await?;
         let _ = verify_optional_context_baseline(&tv_payload, self.policy.min_context_tokens)?;
-        if tv_payload.get("auto_activate").and_then(Value::as_bool) == Some(true) {
+        if tv_payload.get("auto_activate").and_then(Value::as_bool) == Some(true)
+            || tv_payload
+                .get("verdict_flags")
+                .and_then(|v| v.get("production_authorized"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
             return Err(TvTuneError::AutoReleaseForbidden);
         }
 
@@ -895,10 +919,11 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
         Ok(ev)
     }
 
-    /// `tune.compare` (read-only): `tv bench tune compare --run <dir>`.
+    /// `tune.compare` (read-only): `tv bench tune compare --run <dir> --pair <base,candidate>`.
     pub async fn compare(&self, req: &TvTuneCompareRequest) -> Result<TvTuneCompareReceipt, TvTuneError> {
         self.policy.validate()?;
         validate_safe_cli_value("run_dir", &req.run_dir)?;
+        validate_compare_pair(&req.pair)?;
         let spec = TvTuneCommandSpec {
             operation: TvTuneOperation::Compare,
             argv: vec![
@@ -907,10 +932,20 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
                 "compare".to_owned(),
                 "--run".to_owned(),
                 req.run_dir.clone(),
+                "--pair".to_owned(),
+                req.pair.clone(),
             ],
             timeout_secs: self.default_timeout_secs,
         };
         let tv_payload = self.run_and_parse_json(&spec).await?;
+        if tv_payload.get("archive_valid").and_then(Value::as_bool) == Some(false) {
+            return Err(TvTuneError::ArtifactCorrupted {
+                detail: "tv bench tune compare reported archive_valid=false".to_owned(),
+            });
+        }
+        if tv_payload.get("production_authorized").and_then(Value::as_bool) == Some(true) {
+            return Err(TvTuneError::AutoReleaseForbidden);
+        }
         Ok(TvTuneCompareReceipt {
             schema: TV_TUNE_ADAPTER_SCHEMA_V1.to_owned(),
             operation: TvTuneOperation::Compare,
@@ -947,6 +982,12 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
             timeout_secs: self.default_timeout_secs,
         };
         let tv_payload = self.run_and_parse_json(&spec).await?;
+        if tv_payload.get("redacted").and_then(Value::as_bool) == Some(false) {
+            return Err(TvTuneError::UnsafeArgument {
+                field: "redacted".to_owned(),
+                detail: "tv bench tune export returned redacted=false".to_owned(),
+            });
+        }
         let canonical = serde_json::to_vec(&tv_payload).map_err(|e| TvTuneError::ArtifactCorrupted {
             detail: format!("failed serializing export payload for hashing: {e}"),
         })?;
@@ -1034,34 +1075,7 @@ impl<E: TvTuneExecutor> TvTuneAdapter<E> {
 
     async fn run_and_parse_json(&self, spec: &TvTuneCommandSpec) -> Result<Value, TvTuneError> {
         let out = self.executor.run_command(spec).await?;
-        if out.exit_code != 0 {
-            return Err(TvTuneError::ExecutorFailed {
-                operation: spec.operation.as_str().to_owned(),
-                detail: format!("exit_code={} stderr={}", out.exit_code, out.stderr.trim()),
-            });
-        }
-        let trimmed = out.stdout.trim();
-        if trimmed.is_empty() {
-            return Err(TvTuneError::ExecutorFailed {
-                operation: spec.operation.as_str().to_owned(),
-                detail: "executor produced empty stdout (expected structured JSON object)".to_owned(),
-            });
-        }
-        verify_no_duplicate_json_keys(trimmed).map_err(|e| TvTuneError::ExecutorFailed {
-            operation: spec.operation.as_str().to_owned(),
-            detail: format!("duplicate JSON keys in executor stdout: {e}"),
-        })?;
-        let parsed: Value = serde_json::from_str(trimmed).map_err(|e| TvTuneError::ExecutorFailed {
-            operation: spec.operation.as_str().to_owned(),
-            detail: format!("invalid JSON stdout: {e}"),
-        })?;
-        if !parsed.is_object() {
-            return Err(TvTuneError::ExecutorFailed {
-                operation: spec.operation.as_str().to_owned(),
-                detail: "executor JSON stdout must be a JSON object".to_owned(),
-            });
-        }
-        Ok(parsed)
+        parse_strict_executor_json(spec.operation.as_str(), &out)
     }
 
     fn persist_checkpoint_file(&self) -> Result<(), TvTuneError> {
@@ -1216,6 +1230,54 @@ fn verify_optional_context_baseline(payload: &Value, min_tokens: u64) -> Result<
         return Ok(tokens);
     }
     Ok(min_tokens)
+}
+
+fn parse_strict_executor_json(operation: &str, out: &TvTuneExecOutput) -> Result<Value, TvTuneError> {
+    if out.exit_code != 0 {
+        return Err(TvTuneError::ExecutorFailed {
+            operation: operation.to_owned(),
+            detail: format!("exit_code={} stderr={}", out.exit_code, out.stderr.trim()),
+        });
+    }
+    let trimmed = out.stdout.trim();
+    if trimmed.is_empty() {
+        return Err(TvTuneError::ExecutorFailed {
+            operation: operation.to_owned(),
+            detail: "executor produced empty stdout (expected structured JSON object)".to_owned(),
+        });
+    }
+    verify_no_duplicate_json_keys(trimmed).map_err(|e| TvTuneError::ExecutorFailed {
+        operation: operation.to_owned(),
+        detail: format!("duplicate JSON keys in executor stdout: {e}"),
+    })?;
+    let parsed: Value = serde_json::from_str(trimmed).map_err(|e| TvTuneError::ExecutorFailed {
+        operation: operation.to_owned(),
+        detail: format!("invalid JSON stdout: {e}"),
+    })?;
+    if !parsed.is_object() {
+        return Err(TvTuneError::ExecutorFailed {
+            operation: operation.to_owned(),
+            detail: "executor JSON stdout must be a JSON object".to_owned(),
+        });
+    }
+    Ok(parsed)
+}
+
+fn validate_compare_pair(pair: &str) -> Result<(), TvTuneError> {
+    validate_safe_cli_value("pair", pair)?;
+    let Some((base, cand)) = pair.split_once(',') else {
+        return Err(TvTuneError::UnsafeArgument {
+            field: "pair".to_owned(),
+            detail: "compare pair must have format <base_id>,<candidate_id>".to_owned(),
+        });
+    };
+    if base.trim().is_empty() || cand.trim().is_empty() || cand.contains(',') {
+        return Err(TvTuneError::UnsafeArgument {
+            field: "pair".to_owned(),
+            detail: "compare pair must contain exactly two non-empty IDs".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 fn shell_single_quote(raw: &str) -> String {
